@@ -13,7 +13,7 @@ jobs:
   verify:
     name: Locksmith, WORM Vault, and Bastion Detection Checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -25,6 +25,10 @@ jobs:
         run: python3 -m pip install --no-cache-dir -r requirements.txt
       - name: Verify S3 Object Lock WORM vault
         run: python3 worm_vault.py --self-test
+      - name: Verify operator log ingest for host, identity, and network records
+        run: |
+          python3 ingest.py --self-test
+          python3 ingest.py --logs-dir fixtures/operator-logs --detect --pack /tmp/keystone-evidence-pack
       - name: Verify Citadel containment, detection, and WORM recovery
         run: python3 locksmith.py --scenario all --skip-mirage
       - name: Verify bundled Bastion Sigma, YARA, and Suricata packs

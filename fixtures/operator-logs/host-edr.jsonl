@@ -1,0 +1,6 @@
+{"UtcTime":"2026-12-28T10:00:00Z","Computer":"ws-17","User":"ops","Image":"C:\\Windows\\System32\\cmd.exe","CommandLine":"cmd /c vssadmin delete shadows /all /quiet"}
+{"UtcTime":"2026-12-28T10:01:00Z","Computer":"ws-17","TargetImage":"C:\\Windows\\System32\\lsass.exe","SourceImage":"C:\\Temp\\helper.exe","GrantedAccess":"0x1010"}
+{"UtcTime":"2026-12-28T10:02:00Z","Computer":"ws-17","Image":"C:\\Windows\\System32\\net.exe","CommandLine":"net use \\\\fileserver\\admin$"}
+{"UtcTime":"2026-12-28T10:03:00Z","Computer":"ws-17","Image":"C:\\Windows\\System32\\net.exe","CommandLine":"net stop windefend"}
+{"UtcTime":"2026-12-28T10:04:00Z","Computer":"ws-17","ServiceName":"VSS","StartType":"disabled"}
+{"UtcTime":"2026-12-28T10:05:00Z","Computer":"ws-17","TargetFilename":"C:\\Users\\ops\\Documents\\CITADEL-CANARY-DO-NOT-ENCRYPT.txt","event":"file_modify"}

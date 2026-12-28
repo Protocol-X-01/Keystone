@@ -11,49 +11,73 @@ Three scenarios run against dummy files in separate temporary sandboxes:
 
   late    Too late for the sinkhole: beacons reach the mock "attacker"
           server, the imitation lock scrambles + renames the dummy files
-          and drops a ransom marker. BASTION detections fire across all
-          techniques (T1486, T1071, T1490, T1003.001, T1021, T1562, T1489).
-          Then the locksmith path — restore from the pre-lock immutable
-          snapshot (BASTION §5), remove lock artifacts, verify hashes.
-          Verdict: RECOVERED — no attacker key, no payment.
+          and drops a ransom marker. Observed host and network events are
+          written as operator-style logs and ingested. Then the locksmith
+          path restores from the pre-lock Object Lock snapshot (BASTION §5),
+          and verifies hashes. Verdict: RECOVERED — no attacker key, no payment.
 
   combined  Single coordinated run: cable-cutter tarpit first (early
           phase). If beacons still get through (sinkhole bypassed), the
-          imitation lock applies, BASTION detections fire, then the
-          locksmith restores from the immutable snapshot. Models the real
+          imitation lock applies, ingested detections fire, then the
+          locksmith restores from the Object Lock snapshot. Models the real
           doctrine: contain first, if containment fails, recover.
+
+  worm    In-process S3 Object Lock snapshot, shadow overwrite, and restore.
+
+  restore Timed restore drill from the in-process Object Lock snapshot.
 
 The "lock" is a reversible byte scramble of dummy text files created by
 this script, in the sandbox only. Real ransomware keys are NOT recoverable
 this way; the locksmith method is backup restoration, exactly as in
 production. The scramble exists only to prove destruction + restoration.
 
+Detections in this harness read ingested host and network records written
+from lab observations, plus any operator-supplied logs passed with --logs-dir.
+They do not inject synthetic EDR rows. Host techniques that this lab does
+not observe stay silent unless those operator logs contain matching records.
+
+The in-process S3 Object Lock server is the tested immutable restore path
+for this harness. The local chmod 0444 provider is not real WORM and is
+not used as the recovery proof.
+
 Optionally (when ~/MIRAGE is present) runs MIRAGE's Sentinel Go tests as
 the edge-deception integration check; skips cleanly when MIRAGE is absent.
 
-Usage: python3 locksmith.py [--scenario all|early|late|combined] [--skip-mirage]
+Usage: python3 locksmith.py [--scenario all|early|late|combined|worm|restore]
+                            [--skip-mirage] [--logs-dir DIR]
 """
 
 import argparse
 import hashlib
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from ingest import (
+    evaluate,
+    format_alert,
+    ingest_paths,
+    observed_host_file_event,
+    observed_network_event,
+    write_jsonl,
+)
 from worm_vault import LocalS3WormServer, S3WormProvider, WormVault, WormConfig, make_s3_client
 
 LOCK_SUFFIX = ".citadel-locked"
 MARKER = "LOCKED_BY_SIMULATION.txt"
+CANARY = "CITADEL-CANARY-DO-NOT-ENCRYPT.txt"
 KEY = 0x5A  # simulator-only; used to scramble/unscramble TEST dummies on purpose
 hits = []   # loopback server observations
+LAB_HOST = "lab-estate"
+LAB_DEST = "loopback-sink.lab"
+MANIFEST_KEY = b"citadel-worm-exercise-manifest-key-0123456789"
 
 # Cable-cutter tarpit modes. Each makes C2 communication useless in a
 # different way: stall, drip, drop, reset. The attacker never gets useful
@@ -75,7 +99,8 @@ class MockServer(BaseHTTPRequestHandler):
             if length:
                 self.rfile.read(length)
         hits.append({"path": self.path, "method": self.command,
-                     "delay_s": round(time.time() - started, 2)})
+                     "delay_s": round(time.time() - started, 2),
+                     "ts": datetime.now(timezone.utc).isoformat()})
         if contained:
             return
         self.send_response(200)
@@ -133,18 +158,44 @@ def build_estate(base):
         p = estate / f"record_{i:02d}.txt"
         p.write_text(f"CITADEL TEST RECORD {i}\n" * 15)
         manifest[p.name] = sha256(p)
+    canary = estate / CANARY
+    canary.write_text("KEYSTONE CANARY — do not modify\n")
+    manifest[canary.name] = sha256(canary)
     return estate, manifest
 
 
-def take_snapshot(estate, base, manifest):
-    vault = base / "immutable-vault"
-    vault.mkdir()
-    for name in manifest:
-        src = estate / name
-        dst = vault / name
-        shutil.copyfile(src, dst)
-        dst.chmod(0o444)  # immutability, simulated
-    return vault
+def open_object_lock_vault(bucket="citadel-locksmith-vault"):
+    """Start the in-process S3 Object Lock exercise server and return vault handles.
+
+    This is the tested immutable restore path for the harness. It is not a
+    customer bucket. The local chmod 0444 provider is not used here.
+    """
+    server = LocalS3WormServer(bucket=bucket)
+    server.__enter__()
+    cfg = WormConfig(
+        bucket=bucket,
+        endpoint_url=server.endpoint_url,
+        mode="GOVERNANCE",
+        retain_days=30,
+        access_key="citadel-test",
+        secret_key="citadel-test-secret",
+    )
+    client = make_s3_client(cfg)
+    provider = S3WormProvider(client, cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
+    vault = WormVault(provider, manifest_key=MANIFEST_KEY)
+    return server, vault
+
+
+def take_object_lock_snapshot(vault, estate, prefix):
+    vault.upload_snapshot(estate, prefix)
+    return prefix
+
+
+def restore_from_object_lock(vault, prefix, estate):
+    t0 = time.time()
+    verified, expected = vault.restore_snapshot(prefix, estate)
+    restore_s = time.time() - t0
+    return verified, expected, restore_s
 
 
 def apply_imitation_lock(estate):
@@ -155,6 +206,13 @@ def apply_imitation_lock(estate):
         q.write_bytes(scrambled)
         p.unlink()
         locked.append(q.name)
+    canary = estate / CANARY
+    if canary.exists():
+        scrambled = bytes(b ^ KEY for b in canary.read_bytes())
+        q = canary.with_name(canary.name + LOCK_SUFFIX)
+        q.write_bytes(scrambled)
+        canary.unlink()
+        locked.append(q.name)
     (estate / MARKER).write_text(
         "SIMULATION ONLY — your files are NOT encrypted. "
         "Do not pay: BASTION restores from immutable backup.\n"
@@ -162,66 +220,56 @@ def apply_imitation_lock(estate):
     return locked
 
 
-def detect(estate, estate_manifest, telemetry=None):
-    """Run BASTION-style detections over estate state + optional telemetry.
+def write_observed_logs(log_dir, estate, observed_hits):
+    """Write lab observations as operator-style host and network logs."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    host_events = []
+    if estate is not None and estate.exists():
+        for path in sorted(estate.iterdir()):
+            if path.is_file():
+                if path.name.endswith(LOCK_SUFFIX) or path.name == MARKER:
+                    event = "file_rename" if path.name.endswith(LOCK_SUFFIX) else "file_write"
+                else:
+                    event = "file_observe"
+                host_events.append(observed_host_file_event(
+                    host=LAB_HOST, path=str(path), event=event,
+                ))
+    network_events = [
+        observed_network_event(
+            host=LAB_HOST,
+            dst_host=LAB_DEST,
+            path=hit.get("path") or "/",
+            method=hit.get("method") or "GET",
+            ts=hit.get("ts"),
+        )
+        for hit in observed_hits
+    ]
+    host_path = log_dir / "host-observed.jsonl"
+    network_path = log_dir / "network-observed.jsonl"
+    write_jsonl(host_path, host_events)
+    write_jsonl(network_path, network_events)
+    return host_path, network_path
 
-    Returns (alerts, intact_count). Telemetry is a list of dicts with
-    "type" and "detail" keys — synthetic rows that mirror what EDR/Sysmon
-    would produce, never executed on a real host.
+
+def detect(estate, estate_manifest, log_dir, extra_logs=None, observed_hits=None):
+    """Ingest observed lab logs plus optional operator logs, then evaluate.
+
+    Returns (alerts, intact_count, records). Alerts fire only from ingested
+    records or from estate hash state used for restore verification.
     """
-    alerts = []
-    locked_files = list(estate.glob(f"*{LOCK_SUFFIX}"))
-    if (estate / MARKER).exists():
-        alerts.append("[T1486] ransom marker present (" + MARKER + ")")
-    if len(locked_files) > 30:
-        alerts.append(f"[T1486] mass locking: {len(locked_files)} files "
-                      "scrambled+renamed")
+    host_path, network_path = write_observed_logs(log_dir, estate, observed_hits or [])
+    paths = [host_path, network_path]
+    if extra_logs:
+        paths.extend(extra_logs)
+    records = ingest_paths(paths)
+    alerts = [format_alert(alert) for alert in evaluate(records)]
 
-    # T1071 Application Layer Protocol — beaconing to C2.
-    beacons = [h for h in (telemetry or []) if h.get("type") == "beacon"]
-    if len(beacons) >= 3:
-        alerts.append(f"[T1071] C2 beaconing: {len(beacons)} periodic "
-                      "connections to loopback sink")
-
-    # T1490 Inhibit System Recovery — shadow copy / backup deletion (synthetic).
-    if any(e.get("type") == "shadow_copy_delete" for e in (telemetry or [])):
-        alerts.append("[T1490] shadow-copy deletion attempt (synthetic "
-                      "telemetry, not executed)")
-
-    # T1003.001 OS Credential Dumping — LSASS access (synthetic).
-    if any(e.get("type") == "lsass_access" for e in (telemetry or [])):
-        alerts.append("[T1003.001] LSASS access attempt (synthetic telemetry, "
-                      "not executed)")
-
-    # T1021 Remote Services — lateral movement (synthetic).
-    if any(e.get("type") == "lateral_movement" for e in (telemetry or [])):
-        alerts.append("[T1021] lateral movement via remote services "
-                      "(synthetic telemetry, not executed)")
-
-    # T1562 Impair Defenses — disable security tools (synthetic).
-    if any(e.get("type") == "impair_defenses" for e in (telemetry or [])):
-        alerts.append("[T1562] impair defenses — disable security tools "
-                      "(synthetic telemetry, not executed)")
-
-    # T1489 Service Stop — stop backup/recovery services (synthetic).
-    if any(e.get("type") == "service_stop" for e in (telemetry or [])):
-        alerts.append("[T1489] service stop — backup/recovery services "
-                      "(synthetic telemetry, not executed)")
-
-    # Cross-layer MIRAGE edge correlation (Sentinel JSON audit events).
-    mirage_events = [e for e in (telemetry or []) if e.get("type") == "mirage_audit"]
-    for ev in mirage_events:
-        reasons = set(ev.get("reasons") or [])
-        if "encoded_path_probe" in reasons:
-            alerts.append("[T1190] MIRAGE edge encoded traversal probe correlated")
-        if "large_body_upload" in reasons:
-            alerts.append("[T1567] MIRAGE edge large upload (>=1 MiB) correlated")
-        if "request_rate_threshold" in reasons:
-            alerts.append("[T1499] MIRAGE edge rate threshold correlated")
-
-    intact = sum(1 for name, digest in estate_manifest.items()
-                 if (estate / name).exists() and sha256(estate / name) == digest)
-    return alerts, intact
+    if estate is not None:
+        intact = sum(1 for name, digest in estate_manifest.items()
+                     if (estate / name).exists() and sha256(estate / name) == digest)
+    else:
+        intact = len(estate_manifest)
+    return alerts, intact, records
 
 
 def beacon(base_url, count=3):
@@ -240,7 +288,7 @@ def statistics_mean():
     return sum(h["delay_s"] for h in hits) / len(hits) if hits else 0.0
 
 
-def run_early_phase(base_url, estate, manifest):
+def run_early_phase(base_url, estate, manifest, log_dir, extra_logs):
     """Cable-cutter sinkhole: stall C2 beacons so attacker gets silence."""
     results = {}
     for mode in TARPIT_MODES:
@@ -249,9 +297,9 @@ def run_early_phase(base_url, estate, manifest):
         hits.clear()
         contacted = beacon(base_url)
         avg_delay = statistics_mean()
-        alerts, intact = detect(None, manifest, telemetry=[
-            {"type": "beacon"} for _ in range(contacted)
-        ])
+        alerts, intact, _records = detect(
+            estate, manifest, log_dir, extra_logs=extra_logs, observed_hits=list(hits),
+        )
         results[mode] = {
             "contacted": contacted,
             "avg_delay": avg_delay,
@@ -266,59 +314,39 @@ def run_early_phase(base_url, estate, manifest):
     return results
 
 
-def run_late_phase(base_url, estate, manifest, vault):
+def run_late_phase(base_url, estate, manifest, vault, prefix, log_dir, extra_logs):
     """Sinkhole too late: beacon reaches attacker, lock applies, recover."""
     contacted = beacon(base_url)
     locked = apply_imitation_lock(estate)
-    telemetry = [
-        {"type": "shadow_copy_delete",
-         "simulated_command": "vssadmin delete shadows /all (NOT EXECUTED)"},
-        {"type": "lsass_access",
-         "detail": "simulated EDR ProcessAccess row (NOT EXECUTED)"},
-        {"type": "lateral_movement",
-         "simulated_command": "net use \\\\\\\\server01\\\\admin$ (NOT EXECUTED)"},
-        {"type": "impair_defenses",
-         "simulated_command": "net stop defender (NOT EXECUTED)"},
-        {"type": "service_stop",
-         "simulated_command": "sc stop vss (NOT EXECUTED)"},
-    ]
-    telemetry.extend({"type": "beacon"} for _ in range(contacted))
-    for i in range(8):
-        telemetry.append({"type": "dns_query",
-                          "qname": ("a" * 48) + f"{i}.simulated.invalid",
-                          "qtype": "TXT", "simulated": True})
-    alerts, intact_before = detect(estate, manifest, telemetry=telemetry)
+    alerts, intact_before, records = detect(
+        estate, manifest, log_dir, extra_logs=extra_logs, observed_hits=list(hits),
+    )
 
-    # --- locksmith: restore from immutable snapshot, verify hashes --
-    t0 = time.time()
-    for p in estate.glob(f"*{LOCK_SUFFIX}"):
-        p.unlink()
-    (estate / MARKER).unlink(missing_ok=True)
-    for name_ in manifest:
-        restored = estate / name_
-        if restored.exists():
-            restored.chmod(0o644)
-            restored.unlink()
-        shutil.copyfile(vault / name_, restored)
-    restore_s = time.time() - t0
-    _, intact_after = detect(estate, manifest)
-    scrambled_proof = len(locked) == len(manifest)
+    verified, expected, restore_s = restore_from_object_lock(vault, prefix, estate)
+    _, intact_after, _ = detect(estate, manifest, log_dir / "after-restore", extra_logs=extra_logs)
+    scrambled_proof = len(locked) >= len(manifest)
 
     for a in alerts:
         print(f"[late] {a}")
-    print(f"[late] attacker contact (no sinkhole)={contacted} "
+    print(f"[late] ingested_records={len(records)} attacker contact (no sinkhole)={contacted} "
           f"locked={len(locked)} intact_before_restore={intact_before}")
-    print(f"[late] locksmith restore: {intact_after}/{len(manifest)} hashes "
-          f"match, {restore_s:.2f}s, key NOT used, payment NOT made")
+    print(f"[late] Object Lock restore: {verified}/{expected} objects, "
+          f"{intact_after}/{len(manifest)} hashes match, {restore_s:.2f}s, "
+          "key NOT used, payment NOT made")
 
-    expected_techniques = {"T1486", "T1071", "T1490", "T1003.001", "T1021", "T1562", "T1489"}
+    expected_techniques = {"T1486", "T1071"}
     observed_techniques = {alert.split("]", 1)[0][1:] for alert in alerts}
+    extra_techniques = observed_techniques - expected_techniques
+    if extra_techniques:
+        print(f"[late] additional techniques from operator logs: {sorted(extra_techniques)}")
     verdict_ok = (expected_techniques <= observed_techniques
-                  and intact_after == len(manifest) and scrambled_proof)
+                  and intact_after == len(manifest)
+                  and verified == expected == len(manifest)
+                  and scrambled_proof)
     print("[late] VERDICT:",
-          "RECOVERED via immutable backup (locksmith path)"
+          "RECOVERED via Object Lock backup (locksmith path)"
           if verdict_ok else "FAIL")
-    return verdict_ok, contacted, len(alerts), intact_after
+    return verdict_ok, contacted, len(alerts), intact_after, restore_s
 
 
 def run_worm_phase():
@@ -326,65 +354,84 @@ def run_worm_phase():
     with tempfile.TemporaryDirectory(prefix="citadel-worm-") as tmp:
         base = Path(tmp)
         estate, manifest = build_estate(base)
-        with LocalS3WormServer(bucket="citadel-worm-vault") as s3_srv:
-            cfg = WormConfig(
-                bucket="citadel-worm-vault",
-                endpoint_url=s3_srv.endpoint_url,
-                mode="GOVERNANCE",
-                retain_days=30,
-                access_key="citadel-test",
-                secret_key="citadel-test-secret",
-            )
-            client = make_s3_client(cfg)
-            provider = S3WormProvider(client, cfg.bucket, mode=cfg.mode, retain_days=cfg.retain_days)
-            vault = WormVault(provider, manifest_key=b"citadel-worm-exercise-manifest-key-0123456789")
+        server, vault = open_object_lock_vault("citadel-worm-vault")
+        try:
             prefix = "snapshot-v1"
-            vault.upload_snapshot(estate, prefix)
+            take_object_lock_snapshot(vault, estate, prefix)
             delete_blocked = vault.attempt_locked_delete(f"{prefix}/record_00.txt")
             overwrite_blocked = vault.attempt_locked_overwrite(f"{prefix}/record_00.txt")
             locked = apply_imitation_lock(estate)
-            alerts, intact_before = detect(
-                estate,
-                manifest,
-                telemetry=[
-                    {"type": "mirage_audit", "reasons": ["encoded_path_probe", "large_body_upload"]},
-                    {"type": "shadow_copy_delete"},
-                ],
+            alerts, intact_before, records = detect(
+                estate, manifest, base / "logs", observed_hits=[],
             )
-            verified, expected = vault.restore_snapshot(prefix, estate)
-            _, intact_after = detect(estate, manifest)
+            verified, expected, restore_s = restore_from_object_lock(vault, prefix, estate)
+            _, intact_after, _ = detect(estate, manifest, base / "logs-after")
             ok = (
                 delete_blocked
                 and overwrite_blocked
-                and len(locked) == len(manifest)
+                and len(locked) >= len(manifest)
                 and intact_before == 0
                 and verified == expected == len(manifest)
                 and intact_after == len(manifest)
-                and any("[T1190]" in a for a in alerts)
-                and any("[T1567]" in a for a in alerts)
+                and any("[T1486]" in a for a in alerts)
             )
             print(
                 f"[worm] S3 Object Lock GOVERNANCE delete_blocked={delete_blocked} "
                 f"overwrite_blocked={overwrite_blocked} "
                 f"restored={verified}/{expected} intact_after={intact_after}/{len(manifest)} "
+                f"restore_s={restore_s:.2f} ingested_records={len(records)} "
                 f"correlated_alerts={len(alerts)}"
             )
             print("[worm] VERDICT:", "WORM-VERIFIED" if ok else "FAIL")
             return ok
+        finally:
+            server.__exit__(None, None, None)
 
 
-def run_scenario(name):
+def run_restore_phase():
+    """Timed restore drill from the in-process Object Lock snapshot."""
+    with tempfile.TemporaryDirectory(prefix="citadel-restore-") as tmp:
+        base = Path(tmp)
+        estate, manifest = build_estate(base)
+        server, vault = open_object_lock_vault("citadel-restore-vault")
+        try:
+            prefix = "snapshot-restore"
+            take_object_lock_snapshot(vault, estate, prefix)
+            apply_imitation_lock(estate)
+            verified, expected, restore_s = restore_from_object_lock(vault, prefix, estate)
+            intact = sum(1 for name, digest in manifest.items()
+                         if (estate / name).exists() and sha256(estate / name) == digest)
+            ok = verified == expected == len(manifest) and intact == len(manifest)
+            print(
+                f"[restore] Object Lock restore {verified}/{expected} objects, "
+                f"{intact}/{len(manifest)} hashes match, {restore_s:.2f}s. "
+                "Evidence is the signed manifest and retained object versions, "
+                "not a malware file hash."
+            )
+            print("[restore] local chmod 0444 stand-in was not used; it is NOT real WORM")
+            print("[restore] VERDICT:", "RESTORE-VERIFIED" if ok else "FAIL")
+            return ok
+        finally:
+            server.__exit__(None, None, None)
+
+
+def run_scenario(name, extra_logs=None):
     if name == "worm":
         return run_worm_phase()
+    if name == "restore":
+        return run_restore_phase()
     with tempfile.TemporaryDirectory(prefix="citadel-test-") as sandbox:
-        return run_scenario_in_sandbox(name, Path(sandbox))
+        return run_scenario_in_sandbox(name, Path(sandbox), extra_logs=extra_logs)
 
 
-def run_scenario_in_sandbox(name, sandbox):
+def run_scenario_in_sandbox(name, sandbox, extra_logs=None):
     global hits
     hits = []
     estate, manifest = build_estate(sandbox)
-    vault = take_snapshot(estate, sandbox, manifest)
+    server_vault, vault = open_object_lock_vault(f"citadel-{name}-vault")
+    prefix = f"snapshot-{name}"
+    take_object_lock_snapshot(vault, estate, prefix)
+    log_dir = sandbox / "logs"
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), MockServer)
     port = server.server_address[1]
@@ -396,7 +443,9 @@ def run_scenario_in_sandbox(name, sandbox):
             MockServer.tarpit = True   # sinkhole via loopback redirect
             MockServer.tarpit_mode = "stall"
             contacted = beacon(base_url)
-            alerts, intact = detect(estate, manifest)
+            alerts, intact, records = detect(
+                estate, manifest, log_dir, extra_logs=extra_logs, observed_hits=list(hits),
+            )
             # Early phase: beacons reach the contained sinkhole (that's the
             # cable-cutter working). Estate must be intact with no lock markers.
             ransomware_alerts = [a for a in alerts if "T1486" in a]
@@ -404,7 +453,7 @@ def run_scenario_in_sandbox(name, sandbox):
                           and intact == len(manifest) and not ransomware_alerts)
             print(f"[early] tarpit hits={len(hits)} successful responses={contacted} "
                   f"avg_delay={statistics_mean():.1f}s intact={intact}/{len(manifest)} "
-                  f"alerts={len(alerts)}")
+                  f"ingested_records={len(records)} alerts={len(alerts)}")
             print("[early] VERDICT:",
                   "CONTAINED — no tasking, nothing locked"
                   if verdict_ok else "FAIL")
@@ -412,7 +461,9 @@ def run_scenario_in_sandbox(name, sandbox):
 
         elif name == "late":
             MockServer.tarpit = False  # sinkhole too late: attacker reachable
-            return run_late_phase(base_url, estate, manifest, vault)[0]
+            return run_late_phase(
+                base_url, estate, manifest, vault, prefix, log_dir, extra_logs,
+            )[0]
 
         else:  # combined
             # Phase 1: cable-cutter tarpit — try to contain.
@@ -424,10 +475,15 @@ def run_scenario_in_sandbox(name, sandbox):
 
             if contacted == 0:
                 # Tarpit stopped all beacons: contained, no lock needed.
-                alerts, intact = detect(estate, manifest)
+                alerts, intact, records = detect(
+                    estate, manifest, log_dir, extra_logs=extra_logs, observed_hits=[],
+                )
                 print(f"[combined] phase 1 tarpit: {contacted} beacons got "
-                      f"through, intact={intact}/{len(manifest)}")
-                verdict_ok = observed_hits > 0 and intact == len(manifest) and not alerts
+                      f"through, intact={intact}/{len(manifest)} "
+                      f"ingested_records={len(records)}")
+                ransomware_alerts = [a for a in alerts if "T1486" in a]
+                verdict_ok = (observed_hits > 0 and intact == len(manifest)
+                              and not ransomware_alerts)
                 print("[combined] VERDICT:", "CONTAINED" if verdict_ok else "FAIL")
                 return verdict_ok
 
@@ -435,12 +491,15 @@ def run_scenario_in_sandbox(name, sandbox):
             MockServer.tarpit = False
             print(f"[combined] phase 1: {contacted} beacon(s) reached the "
                   "mock attacker — tarpit bypassed, proceeding to lock + recover")
-            verdict_ok, _, n_alerts, _ = run_late_phase(base_url, estate, manifest, vault)
+            verdict_ok, _, n_alerts, _, _ = run_late_phase(
+                base_url, estate, manifest, vault, prefix, log_dir, extra_logs,
+            )
             print(f"[combined] total detections fired: {n_alerts}")
             return verdict_ok
     finally:
         server.shutdown()
         server.server_close()
+        server_vault.__exit__(None, None, None)
         print(f"[{name}] completed in {time.time()-started_all:.1f}s")
 
 
@@ -474,15 +533,19 @@ def mirage_check(skip):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=("all", "early", "late", "combined", "worm"),
+    parser.add_argument("--scenario",
+                        choices=("all", "early", "late", "combined", "worm", "restore"),
                         default="all")
     parser.add_argument("--skip-mirage", action="store_true")
+    parser.add_argument("--logs-dir", action="append", default=[],
+                        help="Operator-supplied host, identity, or network logs to ingest")
     args = parser.parse_args()
 
+    extra_logs = [Path(path) for path in args.logs_dir]
     results = {}
-    names = ("early", "late", "combined", "worm") if args.scenario == "all" else (args.scenario,)
+    names = ("early", "late", "combined", "worm", "restore") if args.scenario == "all" else (args.scenario,)
     for n in names:
-        results[n] = run_scenario(n)
+        results[n] = run_scenario(n, extra_logs=extra_logs)
     results["mirage"] = mirage_check(args.skip_mirage)
 
     print("\n== CITADEL locksmith summary ==")

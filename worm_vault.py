@@ -3,8 +3,11 @@
 
 Supports S3-compatible (AWS S3, MinIO), Azure Blob, Google Cloud Storage, and
 local filesystem backends. All providers share HMAC-signed manifest verification
-and SHA-256 content verification. The local filesystem provider is honest about
-its limitations: it is NOT real WORM and should only be used for workflow testing.
+and SHA-256 content verification. The same pinned-version and epoch rules retain
+backup bytes, case bytes, and evidence packs. The local filesystem provider is
+honest about its limitations: it is NOT real WORM and should only be used for
+workflow testing. Retention of case bytes does not reconstruct an incident and
+does not locate an attacker.
 """
 
 from __future__ import annotations
@@ -29,6 +32,9 @@ import xml.etree.ElementTree as ET
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
+
+
+RECORD_KINDS = ("backup", "case", "evidence-pack")
 
 
 # ============================================================================
@@ -612,6 +618,12 @@ class LocalFileWormProvider(WormProvider):
     def verify_lock_enabled(self) -> None:
         if not self.root.exists():
             raise RuntimeError(f"Local root {self.root!r} does not exist")
+        print(
+            "WARNING: local filesystem provider uses chmod 0444 and is NOT real WORM. "
+            "Root or the file owner can replace or delete these objects. "
+            "Use S3 Object Lock, Azure immutable blobs, or GCS retention for a vault.",
+            flush=True,
+        )
 
     def upload_object(self, key: str, body: bytes, checksum_sha256_b64: str) -> str | None:
         dest = (self.root / key).resolve()
@@ -681,7 +693,9 @@ class WormVault:
         self._versions[key] = vid
         return vid
 
-    def upload_snapshot(self, estate_dir: Path, prefix: str) -> dict[str, str]:
+    def upload_snapshot(self, estate_dir: Path, prefix: str, kind: str = "backup") -> dict[str, str]:
+        if kind not in RECORD_KINDS:
+            raise ValueError(f"Unsupported record kind: {kind!r}")
         self.provider.verify_lock_enabled()
         key = self._require_manifest_key()
         files: dict[str, dict] = {}
@@ -698,11 +712,14 @@ class WormVault:
             vid = self._upload(f"{clean_prefix}/{rel}", raw)
             files[rel] = {"sha256": sha_hex, "version_id": vid}
             result[rel] = sha_hex
+        if not files:
+            raise RuntimeError(f"No files to retain for prefix {prefix!r}")
         manifest_bytes = json.dumps(
             {
                 "citadel_manifest_version": 3,
                 "epoch": epoch,
                 "files": files,
+                "kind": kind,
                 "prefix": clean_prefix,
                 "store": self.provider.store_id(),
             },
@@ -715,6 +732,14 @@ class WormVault:
             self._sign_manifest(manifest_bytes, key, 3),
         )
         return result
+
+    def retain_case(self, case_dir: Path, prefix: str) -> dict[str, str]:
+        """Retain case bytes with the same pinned-version and epoch rules as backups."""
+        return self.upload_snapshot(case_dir, prefix, kind="case")
+
+    def retain_evidence_pack(self, pack_dir: Path, prefix: str) -> dict[str, str]:
+        """Retain an evidence pack with the same pinned-version and epoch rules as backups."""
+        return self.upload_snapshot(pack_dir, prefix, kind="evidence-pack")
 
     def attempt_locked_delete(self, key: str) -> bool:
         return self.provider.attempt_locked_delete(key, self._versions.get(key))
@@ -766,13 +791,17 @@ class WormVault:
             epoch = document.get("epoch")
             if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 1:
                 raise RuntimeError("Signed manifest is missing a positive epoch")
+            kind = document.get("kind") or "backup"
+            if kind not in RECORD_KINDS:
+                raise RuntimeError(f"Signed manifest has unsupported record kind {kind!r}")
             return {
                 "version": 3,
                 "epoch": epoch,
                 "prefix": document.get("prefix"),
                 "store": document.get("store"),
+                "kind": kind,
             }
-        return {"version": 2, "epoch": None, "prefix": None, "store": None}
+        return {"version": 2, "epoch": None, "prefix": None, "store": None, "kind": "backup"}
 
     def _authentic_manifests(self, prefix: str, key: bytes) -> list[dict]:
         """Every retained manifest version whose matching signature verifies."""
@@ -819,7 +848,7 @@ class WormVault:
         epochs = [item["epoch"] for item in self._authentic_manifests(prefix, key) if item["epoch"]]
         return (max(epochs) if epochs else 0) + 1
 
-    def _select_manifest(self, prefix: str, key: bytes) -> tuple[bytes, str | None]:
+    def _select_manifest(self, prefix: str, key: bytes, expected_kind: str | None = None) -> tuple[bytes, str | None]:
         """Choose the highest epoch, never the merely latest object.
 
         An attacker with write access can republish an older authentic manifest
@@ -842,12 +871,21 @@ class WormVault:
             bound = pool[0]
             if bound["prefix"] != clean_prefix or bound["store"] != self.provider.store_id():
                 raise RuntimeError(f"Manifest for prefix {prefix!r} is not bound to this store")
+            if expected_kind and bound.get("kind", "backup") != expected_kind:
+                raise RuntimeError(
+                    f"Manifest for prefix {prefix!r} is kind {bound.get('kind')!r}, "
+                    f"not {expected_kind!r}"
+                )
         else:
             pool = found
             if len({item["digest"] for item in pool}) != 1:
                 raise RuntimeError(
                     f"More than one authentic manifest exists for prefix {prefix!r} and none carries an epoch. "
                     "Refusing to guess. Take a new backup with this version of Citadel."
+                )
+            if expected_kind and expected_kind != "backup":
+                raise RuntimeError(
+                    f"Manifest for prefix {prefix!r} has no record kind; only backup restores are accepted"
                 )
         errors: list[str] = []
         mkey = f"{clean_prefix}/_manifest.sha256.json"
@@ -864,11 +902,13 @@ class WormVault:
             f"Authentic manifest for prefix {prefix!r} has no retained version left: " + "; ".join(errors)
         )
 
-    def restore_snapshot(self, prefix: str, target_dir: Path) -> tuple[int, int]:
+    def restore_snapshot(self, prefix: str, target_dir: Path, expected_kind: str | None = None) -> tuple[int, int]:
+        if expected_kind is not None and expected_kind not in RECORD_KINDS:
+            raise ValueError(f"Unsupported record kind: {expected_kind!r}")
         self.provider.verify_lock_enabled()
         key = self._require_manifest_key()
         clean_prefix = self._clean_prefix(prefix)
-        manifest_bytes, _manifest_vid = self._select_manifest(prefix, key)
+        manifest_bytes, _manifest_vid = self._select_manifest(prefix, key, expected_kind=expected_kind)
         entries = self._parse_manifest(manifest_bytes)
         target_root = target_dir.resolve()
         if target_root.exists() and not target_root.is_dir():
@@ -1183,9 +1223,12 @@ def _run_self_test() -> int:
             assert vault.attempt_locked_delete("snap-1/a.txt")
             assert vault.attempt_locked_overwrite("snap-1/a.txt")
             dst = base / "dst"
+            restore_started = datetime.now(timezone.utc)
             verified, expected = vault.restore_snapshot("snap-1", dst)
+            restore_s = (datetime.now(timezone.utc) - restore_started).total_seconds()
             assert verified == expected == 2
             assert (dst / "nested" / "b.txt").read_text() == "beta"
+            print(f"[self-test] Object Lock restore drill: {verified}/{expected} files in {restore_s:.3f}s")
 
             # --- Shadow-attack regression (mirrors live AWS S3 findings 2026-12-20) ---
             # An attacker with plain write access cannot delete or modify retained
@@ -1286,6 +1329,64 @@ def _run_self_test() -> int:
         local_verified, local_expected = local_vault.restore_snapshot("snap-local", local_dst)
         assert local_verified == local_expected == 2
         assert (local_dst / "nested" / "b.txt").read_text() == "beta"
+        assert "NOT REAL WORM" in local_provider.provider_name
+        print("[self-test] local chmod 0444 restore is workflow-only; this stand-in is NOT real WORM")
+
+        # Case bytes and evidence packs use the same pinned-version and epoch rules.
+        with LocalS3WormServer(bucket="citadel-case-test") as case_srv:
+            case_cfg = WormConfig(
+                bucket="citadel-case-test",
+                endpoint_url=case_srv.endpoint_url,
+                mode="GOVERNANCE",
+                retain_days=7,
+                access_key="test",
+                secret_key="test-secret",
+            )
+            case_provider = S3WormProvider(
+                make_s3_client(case_cfg), case_cfg.bucket, mode=case_cfg.mode, retain_days=case_cfg.retain_days
+            )
+            case_vault = WormVault(case_provider, manifest_key=manifest_key)
+            case_src = base / "case-src"
+            case_src.mkdir()
+            (case_src / "timeline.jsonl").write_text('{"event":"preserve"}\n')
+            (case_src / "notes.txt").write_text("case epoch 1")
+            case_vault.retain_case(case_src, "case-1")
+            pack_src = base / "pack-src"
+            pack_src.mkdir()
+            (pack_src / "ingested.jsonl").write_text('{"channel":"identity","user":"alex"}\n')
+            (pack_src / "sources.sha256.json").write_text('{"host.jsonl":"' + ("a" * 64) + '"}\n')
+            case_vault.retain_evidence_pack(pack_src, "pack-1")
+
+            raw_case = make_s3_client(case_cfg)
+            raw_case.put_object(Bucket=case_cfg.bucket, Key="case-1/notes.txt", Body=b"shadow-case")
+            raw_case.put_object(Bucket=case_cfg.bucket, Key="case-1/_manifest.sha256.json", Body=b'{"forged":"case"}')
+            case_dst = base / "case-dst"
+            c_verified, c_expected = case_vault.restore_snapshot("case-1", case_dst, expected_kind="case")
+            assert c_verified == c_expected == 2
+            assert (case_dst / "notes.txt").read_text() == "case epoch 1"
+
+            (case_src / "notes.txt").write_text("case epoch 2")
+            case_vault.retain_case(case_src, "case-1")
+            with case_srv.lock:
+                old_manifest = case_srv.objects["case-1/_manifest.sha256.json"][0]["body"]
+                old_sig = case_srv.objects["case-1/_manifest.sha256.json.sig"][0]["body"]
+            raw_case.put_object(Bucket=case_cfg.bucket, Key="case-1/_manifest.sha256.json", Body=old_manifest)
+            raw_case.put_object(Bucket=case_cfg.bucket, Key="case-1/_manifest.sha256.json.sig", Body=old_sig)
+            case_roll = base / "case-roll"
+            r_verified, r_expected = case_vault.restore_snapshot("case-1", case_roll, expected_kind="case")
+            assert r_verified == r_expected == 2
+            assert (case_roll / "notes.txt").read_text() == "case epoch 2"
+
+            pack_dst = base / "pack-dst"
+            p_verified, p_expected = case_vault.restore_snapshot("pack-1", pack_dst, expected_kind="evidence-pack")
+            assert p_verified == p_expected == 2
+            assert (pack_dst / "ingested.jsonl").read_text().startswith('{"channel":"identity"')
+            try:
+                case_vault.restore_snapshot("pack-1", base / "pack-as-case", expected_kind="case")
+                raise AssertionError("evidence pack restored as a case record")
+            except RuntimeError as exc:
+                assert "kind" in str(exc).lower()
+            print("[self-test] case bytes and evidence packs restored by pinned version and highest epoch")
 
     from types import SimpleNamespace
     AzureBlobWormProvider._require_azure_worm(
@@ -1316,7 +1417,7 @@ def _run_self_test() -> int:
     assert loaded.token == "lab-session-token"
     assert loaded.access_key == "lab-access-key"
 
-    print("[PASS] worm_vault self-test verified S3 Object Lock and local filesystem providers, pinned-version restore under shadow attack, delete/overwrite rejection, manifest signing, and nested SHA-256 restore")
+    print("[PASS] worm_vault self-test verified S3 Object Lock restore, pinned-version restore under shadow attack, delete/overwrite rejection, manifest signing, nested SHA-256 restore, and case/evidence-pack retention. Local chmod 0444 remains a workflow stand-in and is NOT real WORM.")
     return 0
 
 
@@ -1337,9 +1438,18 @@ def main() -> int:
     p_bak.add_argument("--source", type=Path, required=True)
     p_bak.add_argument("--prefix", required=True)
 
-    p_res = sub.add_parser("restore", help="Restore and SHA-256 verify a snapshot")
+    p_case = sub.add_parser("retain-case", help="Retain case bytes with the same WORM pin and epoch rules as backups")
+    p_case.add_argument("--source", type=Path, required=True)
+    p_case.add_argument("--prefix", required=True)
+
+    p_pack = sub.add_parser("retain-evidence", help="Retain an evidence pack with the same WORM pin and epoch rules as backups")
+    p_pack.add_argument("--source", type=Path, required=True)
+    p_pack.add_argument("--prefix", required=True)
+
+    p_res = sub.add_parser("restore", help="Restore and SHA-256 verify a snapshot, case record, or evidence pack")
     p_res.add_argument("--prefix", required=True)
     p_res.add_argument("--dest", type=Path, required=True)
+    p_res.add_argument("--kind", choices=RECORD_KINDS, help="Require the signed manifest kind")
 
     args = parser.parse_args()
     if args.self_test:
@@ -1349,26 +1459,35 @@ def main() -> int:
         return 2
 
     cfg = WormConfig.from_env()
-    if args.command in ("backup", "restore"):
+    if args.command in ("backup", "restore", "retain-case", "retain-evidence"):
         if not cfg.manifest_key or len(cfg.manifest_key) < 32:
             parser.error("CITADEL_WORM_MANIFEST_KEY (>=32 bytes) is required for backup/restore so snapshot metadata is authenticated")
     provider = make_provider(cfg)
     vault = WormVault(provider, manifest_key=cfg.manifest_key.encode("utf-8") if cfg.manifest_key else None)
     if args.command == "verify-bucket":
         vault.provider.verify_lock_enabled()
-        print(f"OK: {provider.provider_name} has immutability enabled")
+        if cfg.provider == "local":
+            print(f"OK: {provider.provider_name} exists for workflow testing; this is NOT real WORM")
+        else:
+            print(f"OK: {provider.provider_name} has immutability enabled")
         return 0
-    if args.command == "backup":
-        manifest = vault.upload_snapshot(args.source, args.prefix)
+    if args.command in ("backup", "retain-case", "retain-evidence"):
+        kind = {"backup": "backup", "retain-case": "case", "retain-evidence": "evidence-pack"}[args.command]
+        manifest = vault.upload_snapshot(args.source, args.prefix, kind=kind)
         clean_prefix = args.prefix.strip("/")
         pinned = vault._versions.get(f"{clean_prefix}/_manifest.sha256.json")
-        print(f"Backed up {len(manifest)} file(s) to {provider.provider_name}/{clean_prefix} ({cfg.mode}, {cfg.retain_days}d)")
+        verb = {"backup": "Backed up", "case": "Retained case", "evidence-pack": "Retained evidence pack"}[kind]
+        print(f"{verb} {len(manifest)} file(s) to {provider.provider_name}/{clean_prefix} ({cfg.mode}, {cfg.retain_days}d)")
+        if cfg.provider == "local":
+            print("NOTE: local chmod 0444 retention is NOT real WORM")
         if pinned:
             print(f"Manifest version id: {pinned} (record this; restores pin by version and recover authentic manifests from version history)")
         return 0
     if args.command == "restore":
-        verified, expected = vault.restore_snapshot(args.prefix, args.dest)
+        verified, expected = vault.restore_snapshot(args.prefix, args.dest, expected_kind=args.kind)
         print(f"Restored and SHA-256 verified {verified}/{expected} file(s) into {args.dest}")
+        if cfg.provider == "local":
+            print("NOTE: local chmod 0444 restore is workflow-only; this stand-in is NOT real WORM")
         return 0
     return 2
 
