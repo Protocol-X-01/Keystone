@@ -21,6 +21,7 @@ Keystone adds the missing link between them: **C2 containment at the egress/dece
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
 python3 worm_vault.py --self-test
+python3 ingest.py --self-test
 python3 locksmith.py
 ```
 
@@ -75,6 +76,18 @@ python3 worm_vault.py backup --source /path/to/data --prefix snapshot-2026-12-20
 python3 worm_vault.py restore --prefix snapshot-2026-12-20 --dest /path/to/restore
 ```
 
+Case bytes and evidence packs use the same signed manifest, pinned versions, and monotonic epoch as backups:
+
+```sh
+python3 ingest.py --host host.jsonl --identity identity.jsonl --network dns.jsonl --pack ./evidence-pack --detect
+python3 worm_vault.py retain-evidence --source ./evidence-pack --prefix evidence-2026-12-28
+python3 worm_vault.py retain-case --source ./case-bytes --prefix case-2026-12-28
+python3 worm_vault.py restore --prefix evidence-2026-12-28 --dest ./evidence-restore --kind evidence-pack
+python3 worm_vault.py restore --prefix case-2026-12-28 --dest ./case-restore --kind case
+```
+
+Retention of those bytes does not reconstruct the incident and does not locate an attacker.
+
 ### WORM provider compatibility
 
 | Provider | Immutability mechanism | Env vars | Production-ready |
@@ -82,7 +95,7 @@ python3 worm_vault.py restore --prefix snapshot-2026-12-20 --dest /path/to/resto
 | `s3` | S3 Object Lock. CLI default is `COMPLIANCE`. `GOVERNANCE` requires `CITADEL_WORM_ALLOW_GOVERNANCE=1` and is not the ransomware setting. The client sends `AWS_SESSION_TOKEN` when the access key is set, and it uses path-style addressing | `CITADEL_S3_BUCKET`, `CITADEL_S3_ENDPOINT`, `CITADEL_WORM_MODE` | ✓ AWS S3, MinIO, Ceph RGW, Wasabi, Backblaze B2, NetApp StorageGRID, IDrive e2, and OVHcloud Object Storage on a region endpoint (`https://s3.<region>.io.cloud.ovh.net`) when Object Lock is enabled at bucket creation and the backup principal cannot strip retention. OVHcloud Local Zones do not support object retention |
 | `azure` | Blob Immutability Policy (`Locked`/`Unlocked`) per version, time-based retention | `CITADEL_AZURE_CONTAINER`, `CITADEL_AZURE_CONNECTION_STRING` | ✓ Azure Blob Storage with version-level immutability support enabled on the container (create-time flag or object-level WORM migration) and blob versioning on the account |
 | `gcs` | Object Retention (`Locked`), retain-until date | `CITADEL_GCS_BUCKET`, `CITADEL_GCS_PROJECT_ID` | ✓ Google Cloud Storage bucket created with object retention enabled (create-time only) and object versioning; project billing active |
-| `local` | `chmod 0444` only — **NOT real WORM**, root can bypass | `CITADEL_LOCAL_ROOT` | ✗ workflow testing only |
+| `local` | `chmod 0444` only — **NOT real WORM**, root or the file owner can bypass | `CITADEL_LOCAL_ROOT` | ✗ workflow testing only |
 
 All providers share the same HMAC-signed manifest workflow: restores re-verify the lock, authenticate the manifest signature, and SHA-256 verify every file before writing. Forged manifests, wrong keys, and lock-disabled buckets fail closed.
 
@@ -107,27 +120,44 @@ The local self-test covers the shadow attack (tampered latest version, delete ma
 
 Note: if your AWS credentials come from the new `aws login` CLI flow, boto3 needs the CRT extra (`pip install "botocore[crt]"`); it is included via `boto3[crt]` in `requirements.txt`.
 
+## Operator log ingest (`ingest.py`)
+
+`ingest.py` reads operator-supplied host, identity, and network logs. The first version is a file ingest path: JSON Lines, JSON, or CSV exported from EDR, identity, DNS, proxy, or flow tools. It is not a live sensor and it does not collect from a customer estate by itself.
+
+Detections run over the normalized records. Host rules look at process, service, and file events. Identity rules look at MFA-method changes, privileged role assignment, leftover sessions after a password reset, and token use after account disable. Network rules look at repeated connections to a destination name and at DNS query shape. A source IP, country, or file hash is preserved when the log contains it. None of those fields is a detection key, and none of them locates an attacker.
+
+```sh
+python3 ingest.py --logs-dir fixtures/operator-logs --detect --pack ./evidence-pack
+python3 locksmith.py --logs-dir ./operator-exports
+```
+
+`--pack` writes `ingested.jsonl`, `sources.sha256.json`, `detections.json`, and `LIMITS.txt`. That directory is an evidence pack Keystone can retain with `retain-evidence`. Sample files under `fixtures/operator-logs/` are ingest fixtures, not live sensor output.
+
 ## The locksmith test (`locksmith.py`)
 
-An isolated, zero-malware verification harness — synthetic estate files, reversible imitation lock in `/tmp`, and simulated C2/EDR telemetry — designed to prove containment and restoration end to end.
+An isolated, zero-malware verification harness — dummy estate files, reversible imitation lock in `/tmp`, loopback beacons, and ingest of the host and network records those lab observations produce. Detections fire from ingested records. The harness does not inject synthetic EDR rows. Host techniques the lab does not observe stay silent unless `--logs-dir` supplies matching operator logs.
+
+Recovery restores from the in-process S3 Object Lock snapshot. The local `chmod 0444` stand-in is not used as the recovery proof.
 
 | Scenario | Story | Expected result |
 |---|---|---|
 | `early` | Beacons redirected to a sinkhole/tarpit (BASTION egress + MIRAGE-style edge). Attacker gets a stalled wall, never tasking. | **CONTAINED** — estate intact, nothing locked |
-| `late` | Sinkhole bypassed: imitation lock applied, ransom marker dropped, and all seven BASTION technique detections evaluated. | **RECOVERED** — all 7 expected technique IDs fire and 40/40 estate files restore with matching SHA-256 hashes (no key, no payment). |
-| `combined` | Cable-cutter tarpit runs first (`stall`/`drip`/`drop`/`reset`); if beacons complete, execution escalates to imitation lock, BASTION detection, and locksmith recovery. | **CONTAINED** on tarpit hold or **RECOVERED** with full hash-verified restoration on bypass. |
-| `worm` | In-process S3 Object Lock snapshot. The harness constructs `GOVERNANCE` directly so the lab server can run without the CLI opt-in. CLI backups default to `COMPLIANCE`. | **WORM-VERIFIED** — Object Lock blocks delete and overwrite (`403`) and `40/40` files restore cleanly. |
+| `late` | Sinkhole bypassed: imitation lock applied, ransom marker dropped, observed host and network records ingested, then Object Lock restore. | **RECOVERED** — T1486 and T1071 fire from ingested lab records and 41/41 estate files restore with matching SHA-256 hashes (no key, no payment). |
+| `combined` | Cable-cutter tarpit runs first (`stall`/`drip`/`drop`/`reset`); if beacons complete, execution escalates to imitation lock, ingested detection, and Object Lock recovery. | **CONTAINED** on tarpit hold or **RECOVERED** with full hash-verified restoration on bypass. |
+| `worm` | In-process S3 Object Lock snapshot. The harness constructs `GOVERNANCE` directly so the lab server can run without the CLI opt-in. CLI backups default to `COMPLIANCE`. | **WORM-VERIFIED** — Object Lock blocks delete and overwrite (`403`) and `41/41` files restore cleanly. |
+| `restore` | Timed restore drill from the in-process Object Lock snapshot after the imitation lock. | **RESTORE-VERIFIED** — signed manifest and retained versions recover every file. |
 | MIRAGE unit checks | Runs the separate MIRAGE Sentinel Go tests when `~/MIRAGE` is present. | **PASS**, **FAIL**, or **SKIP** |
 
 ```sh
-python3 locksmith.py            # early + late + combined + MIRAGE unit checks
+python3 locksmith.py            # early + late + combined + worm + restore + MIRAGE unit checks
 python3 locksmith.py --scenario early
 python3 locksmith.py --scenario late
 python3 locksmith.py --scenario combined
 python3 locksmith.py --scenario worm
+python3 locksmith.py --scenario restore
 ```
 
-The "locksmith" is deliberately *not* decryption: real ransomware keys are unrecoverable, so recovery follows BASTION §5 — restoring from an isolated immutable snapshot and verifying every file's SHA-256 digest.
+The "locksmith" is deliberately *not* decryption: real ransomware keys are unrecoverable, so recovery follows BASTION §5 — restoring from an isolated immutable snapshot and verifying every file's SHA-256 digest. Restore evidence is the signed manifest and the retained object versions. A malware file hash is not the recovery proof.
 
 ## C2 cable-cutter doctrine (see `bastion/BLUEPRINT.md` §4/§6)
 
@@ -135,9 +165,11 @@ Sinkhole + tarpit at protocol-agnostic layers (DNS RPZ redirect, egress proxy, S
 
 ## Layout
 
-- `bastion/` — the full BASTION v1.2.1 tree (blueprint, detections, enterprise layer, playbooks, mock-attack harness)
-- `locksmith.py` — the combined BASTION × MIRAGE containment, detection, and recovery suite
-- `worm_vault.py` — multi-provider WORM snapshot and verified restore (S3 Object Lock, Azure Blob immutability, GCS Object Retention, local filesystem). Manifest v3 is bound to an epoch, a prefix, and a store. Restore stages into a sibling directory and swaps only after every file verifies. The local provider is `chmod 0444` and is not WORM. See the compatibility matrix above.
+- `bastion/` — the vendored Rampart tree (blueprint, detections, enterprise layer, playbooks, mock-attack harness). This Keystone change does not edit Rampart.
+- `ingest.py` — operator-supplied host, identity, and network log ingest, detection over those records, and evidence-pack writing
+- `locksmith.py` — the combined containment, ingest, and Object Lock recovery suite
+- `worm_vault.py` — multi-provider WORM snapshot and verified restore (S3 Object Lock, Azure Blob immutability, GCS Object Retention, local filesystem). Manifest v3 is bound to an epoch, a prefix, a store, and a record kind (`backup`, `case`, or `evidence-pack`). Restore stages into a sibling directory and swaps only after every file verifies. The local provider is `chmod 0444` and is not WORM. See the compatibility matrix above.
+- `fixtures/operator-logs/` — sample operator exports for the ingest path
 
 ## Assets
 
@@ -146,7 +178,22 @@ Sinkhole + tarpit at protocol-agnostic layers (DNS RPZ redirect, egress proxy, S
 
 ## Status
 
-Verified across `early` (`CONTAINED`), `late` (`RECOVERED` — 7/7 technique detections, 40/40 SHA-256 hash matches), `combined`, and `MIRAGE` Go unit checks. Production deployment pairs this harness with WORM/object-lock backup storage, network-layer tarpit/RPZ enforcement, and live SIEM/EDR telemetry ingestion.
+Lab-verified across `early` (`CONTAINED`), `late` (`RECOVERED` from ingested lab records and Object Lock restore), `combined`, `worm`, `restore`, ingest self-test, and case/evidence-pack retention on the in-process Object Lock server. `MIRAGE` Go unit checks still skip when Lantern is absent.
+
+## Production acceptance limits
+
+Keystone is a lab harness, a file ingest path, and a WORM backup client. It is not a customer protection environment and it is not a staffed SOC.
+
+- Live sensors are still missing. `ingest.py` reads logs an operator already exported. It does not enroll hosts, subscribe to an identity provider, or watch DNS, proxy, VPN, email, or cloud audit in production.
+- The locksmith tarpit is a loopback mock. Production containment still needs network tarpit or RPZ enforcement.
+- Restore is tested against the in-process Object Lock server and against earlier live-lab notes for several object stores. A measured restore time on a customer estate is still open.
+- The local `chmod 0444` provider is a workflow stand-in. It is not real WORM.
+- Case and evidence-pack retention locks the bytes an operator supplies. Keystone does not build the MagnumAI case record, does not inventory leftover access on a live tenant, and does not witness the case chain.
+- Detection and restore evidence prefer host identity, account/session artefacts, destination names, signed manifests, and retained object versions. A source IP, country, or file hash is preserved context. Those fields do not locate an attacker.
+- This tree cannot promise that every evading attacker will be located. Location after a breach remains an investigative and legal process that needs preserved evidence, provider requests, and human referral.
+- Production gates stay open: TLS edge, trusted proxies, tamper-evident operational logs, multi-tenant admission, independent review, retention policy, and a staffed response path.
+
+Until those gates close, the honest offer from this repository is backup-restore design, operator-log ingest, lab containment checks, and WORM retention of backup, case, and evidence-pack bytes.
 
 ## Copyright
 

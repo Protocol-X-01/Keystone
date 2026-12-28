@@ -1,0 +1,8 @@
+{"TimeGenerated":"2026-12-28T09:00:00Z","UserPrincipalName":"alex@examplecorp.test","OperationName":"User registered security info","ResultType":"success","mfa_method":"app","ipAddress":"203.0.113.10","country":"GB"}
+{"TimeGenerated":"2026-12-28T09:05:00Z","UserPrincipalName":"alex@examplecorp.test","OperationName":"Add member to role","RoleDisplayName":"Global Administrator","ResultType":"success","ipAddress":"198.51.100.20","country":"US"}
+{"TimeGenerated":"2026-12-28T08:00:00Z","UserPrincipalName":"blair@examplecorp.test","OperationName":"Sign-in","ResultType":"success","session_id":"sess-old","token_id":"tok-old","device_id":"device-a","ipAddress":"192.0.2.10","country":"GB"}
+{"TimeGenerated":"2026-12-28T08:30:00Z","UserPrincipalName":"blair@examplecorp.test","OperationName":"Reset password","ResultType":"success"}
+{"TimeGenerated":"2026-12-28T08:45:00Z","UserPrincipalName":"blair@examplecorp.test","OperationName":"Sign-in","ResultType":"success","session_id":"sess-old","token_id":"tok-old","device_id":"device-b","ipAddress":"192.0.2.88","country":"GB"}
+{"TimeGenerated":"2026-12-28T09:10:00Z","UserPrincipalName":"casey@examplecorp.test","OperationName":"Disable account","ResultType":"success"}
+{"TimeGenerated":"2026-12-28T09:20:00Z","UserPrincipalName":"casey@examplecorp.test","OperationName":"Sign-in","ResultType":"success","account_state":"disabled","session_id":"sess-casey","ipAddress":"192.0.2.40","country":"GB"}
+{"TimeGenerated":"2026-12-28T11:00:00Z","UserPrincipalName":"drew@examplecorp.test","OperationName":"Sign-in","ResultType":"success","ipAddress":"203.0.113.200","country":"ZZ","device_id":"device-drew"}

@@ -12,7 +12,7 @@ Please do not file public issues for unpatched security problems.
 
 | Version | Supported |
 |---|---|
-| current source (manifest v3) | ✓ epoch-bound manifests, retention pin, staged restore, S3 default `COMPLIANCE` |
+| current source (manifest v3) | ✓ epoch-bound manifests, retention pin, staged restore, S3 default `COMPLIANCE`, case and evidence-pack retention |
 | 1.3.0 | partial. Version pinning stops a forged latest object. It does not stop a write-capable principal from republishing an older authentic manifest as the latest pair. Upgrade to the current source. |
 | < 1.3.0 | ✗ upgrade; see advisory below |
 
