@@ -171,7 +171,7 @@ Sinkhole + tarpit at protocol-agnostic layers (DNS RPZ redirect, egress proxy, S
 
 ## Layout
 
-- `bastion/` — the vendored Rampart tree (blueprint, detections, enterprise layer, playbooks, mock-attack harness). This Keystone change does not edit Rampart.
+- `bastion/` — the vendored Rampart tree (blueprint, detections, enterprise layer, playbooks, mock-attack harness). This copy includes the current Rampart public-name updates.
 - `ingest.py` — operator-supplied host, identity, and network log ingest, detection over those records, and evidence-pack writing
 - `locksmith.py` — the combined containment, ingest, and Object Lock recovery suite
 - `worm_vault.py` — multi-provider WORM snapshot and verified restore (S3 Object Lock, Azure Blob immutability, GCS Object Retention, local filesystem). Manifest v3 is bound to an epoch, a prefix, a store, and a record kind (`backup`, `case`, or `evidence-pack`). Restore stages into a sibling directory and swaps only after every file verifies. The local provider is `chmod 0444` and is not WORM. See the compatibility matrix above.
@@ -179,8 +179,8 @@ Sinkhole + tarpit at protocol-agnostic layers (DNS RPZ redirect, egress proxy, S
 
 ## Assets
 
-- [README banner (PNG)](assets/citadel-hero.png)
-- [Original editable banner (SVG)](assets/citadel-banner.svg)
+- [README banner](assets/keystone-hero.jpg)
+- [Record artwork](assets/keystone-record.jpg)
 
 ## Status
 

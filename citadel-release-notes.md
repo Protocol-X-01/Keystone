@@ -1,21 +1,21 @@
-# CITADEL v1.0.0 — BASTION × MIRAGE
+# Keystone v1.0.0 — Rampart × Lantern
 
-Unified ransomware defense with sinkhole containment and a benign locksmith restore test.
+This note records the v1.0.0 release, published as CITADEL. Unified ransomware defense with sinkhole containment and a benign locksmith restore test.
 
-## BASTION × MIRAGE
+## Rampart × Lantern
 
-- [`bastion/`](https://github.com/Protocol-X-01/citadel/tree/main/bastion) — full BASTION v1.2.1 tree (blueprint, detections, enterprise layer, playbooks, mock-attack harness)
-- MIRAGE integration — referenced edge deception gateway (`~/MIRAGE`), Sentinel Go tests run as integration check when present
+- [`bastion/`](https://github.com/Protocol-X-01/Keystone/tree/main/bastion) — full Rampart v1.2.1 tree, published then as BASTION (blueprint, detections, enterprise layer, playbooks, mock-attack harness)
+- Lantern integration — referenced edge deception gateway (`~/MIRAGE`), published then as MIRAGE. Sentinel Go tests run as an integration check when present
 
 ## The locksmith test (`locksmith.py`)
 
-Benign loopback-only simulation — dummy files, imitation lock (scramble+rename in `/tmp` sandbox), synthetic telemetry. **No malware.**
+Benign loopback-only simulation — dummy files, imitation lock (scramble+rename in `/tmp` sandbox), synthetic telemetry. This locksmith simulation uses no malware.
 
 | Scenario | Verdict |
 |---|---|
 | `early` | Sinkhole/tarpit stops C2 beacons — **CONTAINED**, estate intact |
 | `late` | Too late for sinkhole: imitation lock applied, detections fire, locksmith restore from immutable snapshot — **RECOVERED**, all hashes match, no key, no payment |
-| `mirage` | Sentinel Go tests — **PASS** (skips cleanly when MIRAGE absent) |
+| `mirage` | Sentinel Go tests — **PASS** (skips cleanly when Lantern is absent) |
 
 Run: `python3 locksmith.py` | `--scenario early\|late\|combined` | `--skip-mirage`
 

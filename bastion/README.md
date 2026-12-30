@@ -2,11 +2,11 @@
 
 ![Rampart](assets/rampart-hero.jpg)
 
-**Rampart** is the public name of this work. It was published as BASTION. The repository, detection-rule identifiers, and the canary filename `BASTION-CANARY-DO-NOT-ENCRYPT.txt` are unchanged.
+**Rampart** is the public name of this work. It was published as BASTION. The GitHub repository is now Rampart. Detection-rule identifiers and the canary filename `BASTION-CANARY-DO-NOT-ENCRYPT.txt` are unchanged.
 
 **Rampart** is a layered ransomware-defense project: a full architecture blueprint plus a deployable detection pack, audit tooling, and response playbooks — designed to stop both encryption ("paralysis") and theft ("exfiltration"), and to recover in hours.
 
-Built from public threat intel (CISA advisories, MITRE ATT&CK, published malware analysis, exploited-CVE history) and from live samples used during research. Those samples have been removed. None are in this repository or on the development machine. Published tests are behavioral fixtures, and the detections target behavior.
+Built from public threat intel (CISA advisories, MITRE ATT&CK, published malware analysis, exploited-CVE history). Live malware was used carefully during research, it has been removed, and it is not in the repos or on this machine now. Published tests are behavioral fixtures, and the detections target behavior.
 
 > Honest premise: no shield is absolute. Rampart assumes any single layer can fail and engineers the next layer to catch it.
 
@@ -31,7 +31,7 @@ python3 testing/mock_attack.py --scenario full
 | Playbooks | [`playbooks/`](playbooks/) | Incident response (contain → preserve → eradicate → recover) and degraded operations (manual payroll/payments, offline call tree, insurance/vendor/retainer checks) |
 | MIRAGE integration | [`mirage-integration.md`](mirage-integration.md) | How the separate MIRAGE deception gateway (edge scoring → Labyrinth decoy) plugs in; signal mapping and shadow→enforce pilot gates |
 | Enterprise layer | [`enterprise/`](enterprise/) | Governance & RACI, framework control mapping (CIS/NIST/ISO), metrics with red/amber/green thresholds & maturity model, phased implementation roadmap with acceptance gates, vendor/insurance contract requirements, tabletop exercise script, risk-register template |
-| Mock attack test | [`testing/mock_attack.py`](testing/mock_attack.py) | Benign ransomware-behavior simulator (dummy files, loopback sink, synthetic telemetry — no malware) with three scenarios: `full` (all 7 detections must fire), `benign` (false-positive control — zero alerts), `slow` (low-and-slow under thresholds — documents detection limits). `python3 testing/mock_attack.py --scenario full\|benign\|slow` |
+| Mock attack test | [`testing/mock_attack.py`](testing/mock_attack.py) | Benign ransomware-behavior simulator (dummy files, loopback sink, synthetic telemetry; this simulator uses no malware) with three scenarios: `full` (all 7 detections must fire), `benign` (false-positive control — zero alerts), `slow` (low-and-slow under thresholds — documents detection limits). `python3 testing/mock_attack.py --scenario full\|benign\|slow` |
 | SIEM & env adapter | [`integrations/`](integrations/) | Host telemetry probe (`env_probe.py`) and universal `pySigma` compiler (`siem_export.py`) targeting ECS, Sysmon, Splunk, KQL, and Wazuh |
 | Engine verification | [`testing/verify_detections.py`](testing/verify_detections.py) | Compiles all 13 Sigma rules across 5 SIEM profiles, validates positive/negative fixtures, compiles YARA with `yara-python`, and checks Suricata syntax/SIDs |
 
@@ -52,12 +52,12 @@ python3 testing/mock_attack.py --scenario full
 
 ## Relationship to MIRAGE
 
-Lantern (`~/MIRAGE`, published as MIRAGE) is a separate Protocol-X project — a Go/NGINX defensive deception gateway used here as the web-edge layer. It is referenced, not bundled. Its shadow-mode telemetry and synthetic Labyrinth decoy provide the safe experimentation loop for Rampart's edge detections. Environment variables remain `MIRAGE_*`.
+Lantern (`~/MIRAGE`, published as MIRAGE) is a separate Protocol-X project — a Go/NGINX defensive deception gateway used here as the web-edge layer. It is referenced, not bundled. Its shadow-mode telemetry and synthetic Labyrinth decoy provide the safe experimentation loop for Rampart's edge detections. Downloaded Lantern binaries read `LANTERN_*` first and still accept `MIRAGE_*`. The Compose demo still uses `MIRAGE_*`.
 
 ## Status & roadmap
 
 - **Current detection pack:** 13 Sigma rules (covering process creation, PE `OriginalFileName`, LOLBAS command-line abuse, canary files, a low-severity extension signal, DNS, and service state), 2 YARA hunt files, and 2 Suricata rule files, paired with the `mock_attack.py` verification suite (`full`, `benign`, `slow`) and enterprise Maturity Level 3 operational targets. The extension rule is not a count. Operators count distinct names over five minutes with [`detections/siem/extension-count.md`](detections/siem/extension-count.md). Plant `BASTION-CANARY-DO-NOT-ENCRYPT.txt` where users and backups can both see it. LSASS exclusions belong on a verified signer, not an image name.
-- **Next:** shadow-mode detections in a real environment → tune false positives → MIRAGE enforcement pilot. Offensive-model assistance (controlled adversary emulation in an isolated lab, per the blueprint's Tier rules) is planned as a follow-up improvement loop, not part of v1.0.0.
+- **Next:** shadow-mode detections in a real environment → tune false positives → MIRAGE enforcement pilot. Offensive-model assistance (controlled adversary emulation in an isolated lab, per the blueprint's Tier rules) is planned as a follow-up improvement loop, and it is not part of the current Rampart release.
 
 ## Copyright
 

@@ -18,7 +18,7 @@ Please do not file public issues for unpatched security problems.
 
 ## Published advisories
 
-- [GHSA-vgcx-x8q9-m72v](https://github.com/Protocol-X-01/citadel/security/advisories/GHSA-vgcx-x8q9-m72v) —
+- [GHSA-vgcx-x8q9-m72v](https://github.com/Protocol-X-01/Keystone/security/advisories/GHSA-vgcx-x8q9-m72v) —
   Shadow-version attack broke WORM restore availability on versioned storage
   backends (S3 Object Lock, and equivalently versioned GCS/Azure) before
   v1.3.0. Fixed in 1.3.0 by version-pinned restores, a manifest version walk,
