@@ -15,6 +15,12 @@ The keystone is the record. Once it is set, an attack cannot rewrite it. The ret
 
 Keystone adds the missing link between them: **C2 containment at the egress/deception layer** and **hash-verified immutable recovery** when ransomware pressure bypasses the perimeter.
 
+## Download
+
+GitHub Releases include archives for Linux amd64, Linux arm64, Windows amd64, macOS arm64, and macOS amd64. Each archive contains `keystone-vault` and `keystone-locksmith`.
+
+https://github.com/Protocol-X-01/Keystone/releases
+
 ## Quickstart (install, verify, and run)
 
 ```sh
