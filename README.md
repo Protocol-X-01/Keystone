@@ -194,7 +194,7 @@ Keystone is a lab harness, a file ingest path, and a WORM backup client. It is n
 - The locksmith tarpit is a loopback mock. Production containment still needs network tarpit or RPZ enforcement.
 - Restore is tested against the in-process Object Lock server and against earlier live-lab notes for several object stores. A measured restore time on a customer estate is still open.
 - The local `chmod 0444` provider is a workflow stand-in. It is not real WORM.
-- Case and evidence-pack retention locks the bytes an operator supplies. Keystone does not build the MagnumAI case record, does not inventory leftover access on a live tenant, and does not witness the case chain.
+- Case and evidence-pack retention locks the bytes an operator supplies. Keystone does not inventory leftover access on a live tenant, and does not witness the case chain.
 - Detection and restore evidence prefer host identity, account/session artefacts, destination names, signed manifests, and retained object versions. A source IP, country, or file hash is preserved context. Those fields do not locate an attacker.
 - This tree cannot promise that every evading attacker will be located. Location after a breach remains an investigative and legal process that needs preserved evidence, provider requests, and human referral.
 - Production gates stay open: TLS edge, trusted proxies, tamper-evident operational logs, multi-tenant admission, independent review, retention policy, and a staffed response path.
