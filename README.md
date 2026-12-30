@@ -6,12 +6,12 @@
 
 The keystone is the record. Once it is set, an attack cannot rewrite it. The retained copy is locked. Live reads and writes stay on the path beside it.
 
-**Keystone** is the public name of this work. It was published as CITADEL. The repository, the `CITADEL_*` environment variables, and the module layout are unchanged.
+**Keystone** is the public name of this work. It was published as CITADEL. Downloaded tools read `KEYSTONE_*` environment variables first and still accept the previous `CITADEL_*` names.
 
 **Keystone** unifies two Protocol-X defenses into one testable system:
 
-- **[Rampart](https://github.com/Protocol-X-01/bastion)** (`bastion/` here, published as BASTION) — the ransomware shield program: blueprint, detection pack, enterprise governance, audit kit, and playbooks.
-- **[Lantern](https://github.com/Protocol-X-01/MIRAGE)** (published as MIRAGE) — the deception edge: deterministic Sentinel scoring that diverts suspicious traffic to the synthetic Labyrinth decoy.
+- **[Rampart](https://github.com/Protocol-X-01/Rampart)** (`bastion/` here, published as BASTION) — the ransomware shield program: blueprint, detection pack, enterprise governance, audit kit, and playbooks.
+- **[Lantern](https://github.com/Protocol-X-01/Lantern)** (published as MIRAGE) — the deception edge: deterministic Sentinel scoring that diverts suspicious traffic to the synthetic Labyrinth decoy.
 
 Keystone adds the missing link between them: **C2 containment at the egress/deception layer** and **hash-verified immutable recovery** when ransomware pressure bypasses the perimeter.
 
@@ -35,22 +35,22 @@ To point `worm_vault.py` at a live WORM backend, pick a provider and set its cre
 
 ```sh
 # Provider: s3 (default) | azure | gcs | local
-export CITADEL_WORM_PROVIDER="s3"
+export KEYSTONE_WORM_PROVIDER="s3"
 
 # --- S3-compatible (AWS S3, MinIO, Ceph RGW, Wasabi, Backblaze B2, StorageGRID) ---
-export CITADEL_S3_BUCKET="your-worm-bucket"
-export CITADEL_S3_ENDPOINT="https://minio.example.internal:9000"   # omit for AWS S3
+export KEYSTONE_S3_BUCKET="your-worm-bucket"
+export KEYSTONE_S3_ENDPOINT="https://minio.example.internal:9000"   # omit for AWS S3
 # S3 default is COMPLIANCE. GOVERNANCE is bypassable by s3:BypassGovernanceRetention
-# and is refused unless CITADEL_WORM_ALLOW_GOVERNANCE=1 (lab only).
+# and is refused unless KEYSTONE_WORM_ALLOW_GOVERNANCE=1 (lab only).
 # Azure and GCS do not accept COMPLIANCE. Set LOCKED for those providers.
-# UNLOCKED is refused unless CITADEL_WORM_ALLOW_UNLOCKED=1 (lab only).
-export CITADEL_WORM_MODE="COMPLIANCE"
+# UNLOCKED is refused unless KEYSTONE_WORM_ALLOW_UNLOCKED=1 (lab only).
+export KEYSTONE_WORM_MODE="COMPLIANCE"
 
 # --- Azure Blob (immutable storage, Locked mode) ---
-# export CITADEL_WORM_PROVIDER="azure"
-# export CITADEL_AZURE_CONTAINER="your-container"
-# export CITADEL_AZURE_CONNECTION_STRING="DefaultEndpointsProtocol=https;..."
-# export CITADEL_WORM_MODE="LOCKED"
+# export KEYSTONE_WORM_PROVIDER="azure"
+# export KEYSTONE_AZURE_CONTAINER="your-container"
+# export KEYSTONE_AZURE_CONNECTION_STRING="DefaultEndpointsProtocol=https;..."
+# export KEYSTONE_WORM_MODE="LOCKED"
 # Container requirement: create the container with version-level immutability
 # support ("Enable version-level immutability support" in the portal, or ARM
 # properties.immutableStorageWithVersioning.enabled=true). Existing containers
@@ -59,24 +59,24 @@ export CITADEL_WORM_MODE="COMPLIANCE"
 # upload; writes inside that window are not yet protected.
 
 # --- Google Cloud Storage (Object Retention, Locked mode) ---
-# export CITADEL_WORM_PROVIDER="gcs"
-# export CITADEL_GCS_BUCKET="your-bucket"
-# export CITADEL_GCS_PROJECT_ID="your-project"
+# export KEYSTONE_WORM_PROVIDER="gcs"
+# export KEYSTONE_GCS_BUCKET="your-bucket"
+# export KEYSTONE_GCS_PROJECT_ID="your-project"
 # Bucket requirement: object retention can only be enabled at bucket creation
 # time (gcloud storage buckets create --object-retention=enabled, or JSON
 # objectRetention.mode="Enabled"); enable object versioning too so pinned
 # generation restores survive overwrites. Buckets also need an active
 # billing account on the project.
-# export CITADEL_WORM_MODE="LOCKED"
+# export KEYSTONE_WORM_MODE="LOCKED"
 
 # --- Local filesystem (NOT real WORM; workflow testing only) ---
-# export CITADEL_WORM_PROVIDER="local"
-# export CITADEL_LOCAL_ROOT="/mnt/backup-vault"
+# export KEYSTONE_WORM_PROVIDER="local"
+# export KEYSTONE_LOCAL_ROOT="/mnt/backup-vault"
 
-export CITADEL_WORM_RETAIN_DAYS="30"
+export KEYSTONE_WORM_RETAIN_DAYS="30"
 # Signs snapshot manifests so a restore can reject forged metadata. Keep this
 # secret safe and available at restore time; backup/restore refuse to run without it.
-export CITADEL_WORM_MANIFEST_KEY="$(openssl rand -hex 32)"
+export KEYSTONE_WORM_MANIFEST_KEY="$(openssl rand -hex 32)"
 python3 worm_vault.py verify-bucket
 python3 worm_vault.py backup --source /path/to/data --prefix snapshot-2026-12-20
 python3 worm_vault.py restore --prefix snapshot-2026-12-20 --dest /path/to/restore
@@ -98,10 +98,10 @@ Retention of those bytes does not reconstruct the incident and does not locate a
 
 | Provider | Immutability mechanism | Env vars | Production-ready |
 |---|---|---|---|
-| `s3` | S3 Object Lock. CLI default is `COMPLIANCE`. `GOVERNANCE` requires `CITADEL_WORM_ALLOW_GOVERNANCE=1` and is not the ransomware setting. The client sends `AWS_SESSION_TOKEN` when the access key is set, and it uses path-style addressing | `CITADEL_S3_BUCKET`, `CITADEL_S3_ENDPOINT`, `CITADEL_WORM_MODE` | ✓ AWS S3, MinIO, Ceph RGW, Wasabi, Backblaze B2, NetApp StorageGRID, IDrive e2, and OVHcloud Object Storage on a region endpoint (`https://s3.<region>.io.cloud.ovh.net`) when Object Lock is enabled at bucket creation and the backup principal cannot strip retention. OVHcloud Local Zones do not support object retention |
-| `azure` | Blob Immutability Policy (`Locked`/`Unlocked`) per version, time-based retention | `CITADEL_AZURE_CONTAINER`, `CITADEL_AZURE_CONNECTION_STRING` | ✓ Azure Blob Storage with version-level immutability support enabled on the container (create-time flag or object-level WORM migration) and blob versioning on the account |
-| `gcs` | Object Retention (`Locked`), retain-until date | `CITADEL_GCS_BUCKET`, `CITADEL_GCS_PROJECT_ID` | ✓ Google Cloud Storage bucket created with object retention enabled (create-time only) and object versioning; project billing active |
-| `local` | `chmod 0444` only — **NOT real WORM**, root or the file owner can bypass | `CITADEL_LOCAL_ROOT` | ✗ workflow testing only |
+| `s3` | S3 Object Lock. CLI default is `COMPLIANCE`. `GOVERNANCE` requires `KEYSTONE_WORM_ALLOW_GOVERNANCE=1` and is not the ransomware setting. The client sends `AWS_SESSION_TOKEN` when the access key is set, and it uses path-style addressing | `KEYSTONE_S3_BUCKET`, `KEYSTONE_S3_ENDPOINT`, `KEYSTONE_WORM_MODE` | ✓ AWS S3, MinIO, Ceph RGW, Wasabi, Backblaze B2, NetApp StorageGRID, IDrive e2, and OVHcloud Object Storage on a region endpoint (`https://s3.<region>.io.cloud.ovh.net`) when Object Lock is enabled at bucket creation and the backup principal cannot strip retention. OVHcloud Local Zones do not support object retention |
+| `azure` | Blob Immutability Policy (`Locked`/`Unlocked`) per version, time-based retention | `KEYSTONE_AZURE_CONTAINER`, `KEYSTONE_AZURE_CONNECTION_STRING` | ✓ Azure Blob Storage with version-level immutability support enabled on the container (create-time flag or object-level WORM migration) and blob versioning on the account |
+| `gcs` | Object Retention (`Locked`), retain-until date | `KEYSTONE_GCS_BUCKET`, `KEYSTONE_GCS_PROJECT_ID` | ✓ Google Cloud Storage bucket created with object retention enabled (create-time only) and object versioning; project billing active |
+| `local` | `chmod 0444` only — **NOT real WORM**, root or the file owner can bypass | `KEYSTONE_LOCAL_ROOT` | ✗ workflow testing only |
 
 All providers share the same HMAC-signed manifest workflow: restores re-verify the lock, authenticate the manifest signature, and SHA-256 verify every file before writing. Forged manifests, wrong keys, and lock-disabled buckets fail closed.
 
@@ -113,9 +113,9 @@ Live-verified against Azure Blob Storage (December 2026): version-level immutabi
 
 Live-verified against Backblaze B2 File Lock (December 2026) through the `s3` provider with a B2 S3-compatible endpoint: Object Lock is enabled at bucket create time (the console calls it compliance-only, yet the S3 API also accepted `GOVERNANCE` retentions). Shadow overwrites stacked new versions exactly as on AWS; version-pinned restores returned authentic data through data-shadow and manifest-shadow attacks (7/7 SHA-256 verified), pinned version deletes were rejected while retained, compliance retentions ignored the governance bypass header, and deletes succeeded after expiry. Note: B2 validates the `x-amz-checksum-sha256` header strictly and closes the connection on invalid values instead of returning a clean 4xx.
 
-Live-verified against Wasabi (US East 1) and IDrive e2 (US West 2) in December 2026 through the `s3` provider. On each service, Object Lock verification passed, the signed manifest recorded nine version IDs, and Citadel restored all seven files with matching SHA-256 checksums, including when newer versions were present. Both services rejected deletion of retained versions and permitted deletion after expiry. Restore also rejected a mismatched manifest key.
+Live-verified against Wasabi (US East 1) and IDrive e2 (US West 2) in December 2026 through the `s3` provider. On each service, Object Lock verification passed, the signed manifest recorded nine version IDs, and Keystone restored all seven files with matching SHA-256 checksums, including when newer versions were present. Both services rejected deletion of retained versions and permitted deletion after expiry. Restore also rejected a mismatched manifest key.
 
-Citadel defends in depth:
+Keystone defends in depth:
 
 1. **Pinned versions.** `upload_snapshot` records each object's backend version id (S3 VersionId, GCS generation, Azure blob version) inside the signed manifest. Restores read those versions, so a newer shadow object or a delete marker is not the restored byte stream.
 2. **Epoch, not "latest verifies".** New backups write manifest v3. The document binds `epoch`, `prefix`, and `store`. The signature is HMAC-SHA256 over `citadel/manifest/v3\n` plus the canonical JSON, not over the raw body alone. Restore collects every version whose signature still verifies and keeps only the highest epoch. Two different payloads at that epoch fail closed. Republishing an older authentic manifest as the latest object does not roll the snapshot back. A v2 manifest (HMAC over the raw body, no epoch) still restores when it is the only distinct authentic payload, so an existing good snapshot is not stranded. Two distinct authentic v2 payloads fail closed. Take a new backup. That new backup is v3.
@@ -147,15 +147,15 @@ Recovery restores from the in-process S3 Object Lock snapshot. The local `chmod 
 
 | Scenario | Story | Expected result |
 |---|---|---|
-| `early` | Beacons redirected to a sinkhole/tarpit (BASTION egress + MIRAGE-style edge). Attacker gets a stalled wall, never tasking. | **CONTAINED** — estate intact, nothing locked |
+| `early` | Beacons redirected to a sinkhole/tarpit (Rampart egress + Lantern-style edge). Attacker gets a stalled wall, never tasking. | **CONTAINED** — estate intact, nothing locked |
 | `late` | Sinkhole bypassed: imitation lock applied, ransom marker dropped, observed host and network records ingested, then Object Lock restore. | **RECOVERED** — T1486 and T1071 fire from ingested lab records and 41/41 estate files restore with matching SHA-256 hashes (no key, no payment). |
 | `combined` | Cable-cutter tarpit runs first (`stall`/`drip`/`drop`/`reset`); if beacons complete, execution escalates to imitation lock, ingested detection, and Object Lock recovery. | **CONTAINED** on tarpit hold or **RECOVERED** with full hash-verified restoration on bypass. |
 | `worm` | In-process S3 Object Lock snapshot. The harness constructs `GOVERNANCE` directly so the lab server can run without the CLI opt-in. CLI backups default to `COMPLIANCE`. | **WORM-VERIFIED** — Object Lock blocks delete and overwrite (`403`) and `41/41` files restore cleanly. |
 | `restore` | Timed restore drill from the in-process Object Lock snapshot after the imitation lock. | **RESTORE-VERIFIED** — signed manifest and retained versions recover every file. |
-| MIRAGE unit checks | Runs the separate MIRAGE Sentinel Go tests when `~/MIRAGE` is present. | **PASS**, **FAIL**, or **SKIP** |
+| Lantern unit checks | Runs the separate Lantern Sentinel Go tests when `~/Lantern` is present. | **PASS**, **FAIL**, or **SKIP** |
 
 ```sh
-python3 locksmith.py            # early + late + combined + worm + restore + MIRAGE unit checks
+python3 locksmith.py            # early + late + combined + worm + restore + Lantern unit checks
 python3 locksmith.py --scenario early
 python3 locksmith.py --scenario late
 python3 locksmith.py --scenario combined
@@ -163,7 +163,7 @@ python3 locksmith.py --scenario worm
 python3 locksmith.py --scenario restore
 ```
 
-The "locksmith" is deliberately *not* decryption: real ransomware keys are unrecoverable, so recovery follows BASTION §5 — restoring from an isolated immutable snapshot and verifying every file's SHA-256 digest. Restore evidence is the signed manifest and the retained object versions. A malware file hash is not the recovery proof.
+The "locksmith" is deliberately *not* decryption: real ransomware keys are unrecoverable, so recovery follows Rampart §5 — restoring from an isolated immutable snapshot and verifying every file's SHA-256 digest. Restore evidence is the signed manifest and the retained object versions. A malware file hash is not the recovery proof.
 
 ## C2 cable-cutter doctrine (see `bastion/BLUEPRINT.md` §4/§6)
 
@@ -184,7 +184,7 @@ Sinkhole + tarpit at protocol-agnostic layers (DNS RPZ redirect, egress proxy, S
 
 ## Status
 
-Lab-verified across `early` (`CONTAINED`), `late` (`RECOVERED` from ingested lab records and Object Lock restore), `combined`, `worm`, `restore`, ingest self-test, and case/evidence-pack retention on the in-process Object Lock server. `MIRAGE` Go unit checks still skip when Lantern is absent.
+Lab-verified across `early` (`CONTAINED`), `late` (`RECOVERED` from ingested lab records and Object Lock restore), `combined`, `worm`, `restore`, ingest self-test, and case/evidence-pack retention on the in-process Object Lock server. Lantern Go unit checks still skip when Lantern is absent.
 
 ## Production acceptance limits
 

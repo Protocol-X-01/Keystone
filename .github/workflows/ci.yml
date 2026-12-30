@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   verify:
-    name: Locksmith, WORM Vault, and Bastion Detection Checks
+    name: Locksmith, WORM Vault, and Rampart Detection Checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -29,9 +29,9 @@ jobs:
         run: |
           python3 ingest.py --self-test
           python3 ingest.py --logs-dir fixtures/operator-logs --detect --pack /tmp/keystone-evidence-pack
-      - name: Verify Citadel containment, detection, and WORM recovery
-        run: python3 locksmith.py --scenario all --skip-mirage
-      - name: Verify bundled Bastion Sigma, YARA, and Suricata packs
+      - name: Verify Keystone containment, detection, and WORM recovery
+        run: python3 locksmith.py --scenario all --skip-lantern
+      - name: Verify bundled Rampart Sigma, YARA, and Suricata packs
         run: |
           python3 bastion/testing/verify_detections.py
           python3 bastion/testing/mock_attack.py --scenario full

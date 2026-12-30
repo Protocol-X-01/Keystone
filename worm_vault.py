@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Multi-provider WORM immutable snapshot provider for CITADEL Locksmith.
+"""Multi-provider WORM immutable snapshot provider for Keystone Locksmith.
 
 Supports S3-compatible (AWS S3, MinIO), Azure Blob, Google Cloud Storage, and
 local filesystem backends. All providers share HMAC-signed manifest verification
@@ -34,6 +34,15 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 
+def env_value(*names: str, default: str | None = None) -> str | None:
+    """Read the current Keystone name first, then the previous Citadel name."""
+    for name in names:
+        value = os.environ.get(name)
+        if value:
+            return value
+    return default
+
+
 RECORD_KINDS = ("backup", "case", "evidence-pack")
 
 
@@ -63,37 +72,37 @@ class WormConfig:
 
     @classmethod
     def from_env(cls) -> "WormConfig":
-        provider = os.environ.get("CITADEL_WORM_PROVIDER", "s3").lower()
+        provider = (env_value("KEYSTONE_WORM_PROVIDER", "CITADEL_WORM_PROVIDER", default="s3") or "s3").lower()
         if provider not in ("s3", "azure", "gcs", "local"):
-            raise ValueError(f"Unsupported CITADEL_WORM_PROVIDER: {provider!r}")
-        mode = os.environ.get("CITADEL_WORM_MODE", "COMPLIANCE").upper()
+            raise ValueError(f"Unsupported KEYSTONE_WORM_PROVIDER: {provider!r}")
+        mode = (env_value("KEYSTONE_WORM_MODE", "CITADEL_WORM_MODE", default="COMPLIANCE") or "COMPLIANCE").upper()
         if mode not in ("GOVERNANCE", "COMPLIANCE", "LOCKED", "UNLOCKED"):
-            raise ValueError(f"Unsupported CITADEL_WORM_MODE: {mode!r}")
-        if mode == "GOVERNANCE" and os.environ.get("CITADEL_WORM_ALLOW_GOVERNANCE") != "1":
+            raise ValueError(f"Unsupported KEYSTONE_WORM_MODE: {mode!r}")
+        if mode == "GOVERNANCE" and env_value("KEYSTONE_WORM_ALLOW_GOVERNANCE", "CITADEL_WORM_ALLOW_GOVERNANCE") != "1":
             raise ValueError(
-                "CITADEL_WORM_MODE=GOVERNANCE is bypassable by any principal with "
+                "KEYSTONE_WORM_MODE=GOVERNANCE is bypassable by any principal with "
                 "s3:BypassGovernanceRetention. Use COMPLIANCE for a ransomware vault, "
-                "or set CITADEL_WORM_ALLOW_GOVERNANCE=1 for a lab only."
+                "or set KEYSTONE_WORM_ALLOW_GOVERNANCE=1 for a lab only."
             )
-        if mode == "UNLOCKED" and os.environ.get("CITADEL_WORM_ALLOW_UNLOCKED") != "1":
+        if mode == "UNLOCKED" and env_value("KEYSTONE_WORM_ALLOW_UNLOCKED", "CITADEL_WORM_ALLOW_UNLOCKED") != "1":
             raise ValueError(
-                "CITADEL_WORM_MODE=UNLOCKED does not survive the storage principal. "
-                "Use LOCKED, or set CITADEL_WORM_ALLOW_UNLOCKED=1 for a lab only."
+                "KEYSTONE_WORM_MODE=UNLOCKED does not survive the storage principal. "
+                "Use LOCKED, or set KEYSTONE_WORM_ALLOW_UNLOCKED=1 for a lab only."
             )
         return cls(
             provider=provider,
-            bucket=os.environ.get("CITADEL_S3_BUCKET", os.environ.get("CITADEL_AZURE_CONTAINER", os.environ.get("CITADEL_GCS_BUCKET", ""))).strip(),
-            endpoint_url=os.environ.get("CITADEL_S3_ENDPOINT") or None,
-            region=os.environ.get("AWS_REGION", os.environ.get("CITADEL_REGION", "us-east-1")),
+            bucket=(env_value("KEYSTONE_S3_BUCKET", "CITADEL_S3_BUCKET", "KEYSTONE_AZURE_CONTAINER", "CITADEL_AZURE_CONTAINER", "KEYSTONE_GCS_BUCKET", "CITADEL_GCS_BUCKET", default="") or "").strip(),
+            endpoint_url=env_value("KEYSTONE_S3_ENDPOINT", "CITADEL_S3_ENDPOINT"),
+            region=os.environ.get("AWS_REGION") or env_value("KEYSTONE_REGION", "CITADEL_REGION", default="us-east-1") or "us-east-1",
             mode=mode,
-            retain_days=int(os.environ.get("CITADEL_WORM_RETAIN_DAYS", "30")),
+            retain_days=int(env_value("KEYSTONE_WORM_RETAIN_DAYS", "CITADEL_WORM_RETAIN_DAYS", default="30") or "30"),
             access_key=os.environ.get("AWS_ACCESS_KEY_ID"),
             secret_key=os.environ.get("AWS_SECRET_ACCESS_KEY"),
             session_token=os.environ.get("AWS_SESSION_TOKEN") or None,
-            manifest_key=os.environ.get("CITADEL_WORM_MANIFEST_KEY"),
-            connection_string=os.environ.get("CITADEL_AZURE_CONNECTION_STRING"),
-            project_id=os.environ.get("CITADEL_GCS_PROJECT_ID"),
-            root_dir=os.environ.get("CITADEL_LOCAL_ROOT"),
+            manifest_key=env_value("KEYSTONE_WORM_MANIFEST_KEY", "CITADEL_WORM_MANIFEST_KEY"),
+            connection_string=env_value("KEYSTONE_AZURE_CONNECTION_STRING", "CITADEL_AZURE_CONNECTION_STRING"),
+            project_id=env_value("KEYSTONE_GCS_PROJECT_ID", "CITADEL_GCS_PROJECT_ID"),
+            root_dir=env_value("KEYSTONE_LOCAL_ROOT", "CITADEL_LOCAL_ROOT"),
         )
 
 
@@ -335,7 +344,7 @@ class AzureBlobWormProvider(WormProvider):
         if mode not in ("LOCKED", "UNLOCKED"):
             raise ValueError(f"Invalid Azure immutability mode: {mode!r}. Use LOCKED or UNLOCKED.")
         if not connection_string:
-            raise ValueError("CITADEL_AZURE_CONNECTION_STRING is required for Azure provider")
+            raise ValueError("KEYSTONE_AZURE_CONNECTION_STRING is required for Azure provider")
         self._BlobImmutabilityPolicyMode = BlobImmutabilityPolicyMode
         self.service_client = BlobServiceClient.from_connection_string(connection_string)
         self.container_client = self.service_client.get_container_client(container)
@@ -682,7 +691,7 @@ class WormVault:
     def _require_manifest_key(self) -> bytes:
         if not self.manifest_key:
             raise RuntimeError(
-                "Manifest signing key required: set CITADEL_WORM_MANIFEST_KEY (>=32 bytes) "
+                "Manifest signing key required: set KEYSTONE_WORM_MANIFEST_KEY (>=32 bytes) "
                 "so restores can authenticate snapshot metadata"
             )
         return self.manifest_key
@@ -881,7 +890,7 @@ class WormVault:
             if len({item["digest"] for item in pool}) != 1:
                 raise RuntimeError(
                     f"More than one authentic manifest exists for prefix {prefix!r} and none carries an epoch. "
-                    "Refusing to guess. Take a new backup with this version of Citadel."
+                    "Refusing to guess. Take a new backup with this version of Keystone."
                 )
             if expected_kind and expected_kind != "backup":
                 raise RuntimeError(
@@ -1461,7 +1470,7 @@ def main() -> int:
     cfg = WormConfig.from_env()
     if args.command in ("backup", "restore", "retain-case", "retain-evidence"):
         if not cfg.manifest_key or len(cfg.manifest_key) < 32:
-            parser.error("CITADEL_WORM_MANIFEST_KEY (>=32 bytes) is required for backup/restore so snapshot metadata is authenticated")
+            parser.error("KEYSTONE_WORM_MANIFEST_KEY (>=32 bytes) is required for backup/restore so snapshot metadata is authenticated")
     provider = make_provider(cfg)
     vault = WormVault(provider, manifest_key=cfg.manifest_key.encode("utf-8") if cfg.manifest_key else None)
     if args.command == "verify-bucket":

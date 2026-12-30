@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""CITADEL locksmith test — BASTION x MIRAGE combined scenario, zero malware.
+"""Keystone locksmith test — Rampart x Lantern combined scenario, zero malware.
 
 Three scenarios run against dummy files in separate temporary sandboxes:
 
   early   Sinkhole in time: C2 beacons are redirected to a loopback
-          sinkhole/tarpit (BASTION egress + MIRAGE-style edge deception).
+          sinkhole/tarpit (Rampart egress + Lantern-style edge deception).
           Cable-cutter tarpit stalls the connection so the attacker gets
           silence, not tasking. The imitation lock is never applied,
           estate intact.  Verdict: CONTAINED.
@@ -13,7 +13,7 @@ Three scenarios run against dummy files in separate temporary sandboxes:
           server, the imitation lock scrambles + renames the dummy files
           and drops a ransom marker. Observed host and network events are
           written as operator-style logs and ingested. Then the locksmith
-          path restores from the pre-lock Object Lock snapshot (BASTION §5),
+          path restores from the pre-lock Object Lock snapshot (Rampart §5),
           and verifies hashes. Verdict: RECOVERED — no attacker key, no payment.
 
   combined  Single coordinated run: cable-cutter tarpit first (early
@@ -40,11 +40,11 @@ The in-process S3 Object Lock server is the tested immutable restore path
 for this harness. The local chmod 0444 provider is not real WORM and is
 not used as the recovery proof.
 
-Optionally (when ~/MIRAGE is present) runs MIRAGE's Sentinel Go tests as
-the edge-deception integration check; skips cleanly when MIRAGE is absent.
+Optionally (when ~/Lantern is present) runs Lantern's Sentinel Go tests as
+the edge-deception integration check; skips cleanly when Lantern is absent.
 
 Usage: python3 locksmith.py [--scenario all|early|late|combined|worm|restore]
-                            [--skip-mirage] [--logs-dir DIR]
+                            [--skip-lantern] [--logs-dir DIR]
 """
 
 import argparse
@@ -70,9 +70,9 @@ from ingest import (
 )
 from worm_vault import LocalS3WormServer, S3WormProvider, WormVault, WormConfig, make_s3_client
 
-LOCK_SUFFIX = ".citadel-locked"
+LOCK_SUFFIX = ".keystone-locked"
 MARKER = "LOCKED_BY_SIMULATION.txt"
-CANARY = "CITADEL-CANARY-DO-NOT-ENCRYPT.txt"
+CANARY = "KEYSTONE-CANARY-DO-NOT-ENCRYPT.txt"
 KEY = 0x5A  # simulator-only; used to scramble/unscramble TEST dummies on purpose
 hits = []   # loopback server observations
 LAB_HOST = "lab-estate"
@@ -156,7 +156,7 @@ def build_estate(base):
     manifest = {}
     for i in range(40):
         p = estate / f"record_{i:02d}.txt"
-        p.write_text(f"CITADEL TEST RECORD {i}\n" * 15)
+        p.write_text(f"KEYSTONE TEST RECORD {i}\n" * 15)
         manifest[p.name] = sha256(p)
     canary = estate / CANARY
     canary.write_text("KEYSTONE CANARY — do not modify\n")
@@ -215,7 +215,7 @@ def apply_imitation_lock(estate):
         locked.append(q.name)
     (estate / MARKER).write_text(
         "SIMULATION ONLY — your files are NOT encrypted. "
-        "Do not pay: BASTION restores from immutable backup.\n"
+        "Do not pay: Rampart restores from immutable backup.\n"
         "simulated payment address: 1MITATIONNOTREAL\n")
     return locked
 
@@ -503,10 +503,12 @@ def run_scenario_in_sandbox(name, sandbox, extra_logs=None):
         print(f"[{name}] completed in {time.time()-started_all:.1f}s")
 
 
-def _resolve_mirage_dir():
-    env_dir = os.environ.get("MIRAGE_DIR", "").strip()
+def _resolve_lantern_dir():
+    env_dir = (os.environ.get("LANTERN_DIR") or os.environ.get("MIRAGE_DIR") or "").strip()
     candidates = ([Path(env_dir)] if env_dir else []) + [
+        Path(__file__).resolve().parent.parent / "Lantern",
         Path(__file__).resolve().parent.parent / "MIRAGE",
+        Path.home() / "Lantern",
         Path.home() / "MIRAGE",
     ]
     for candidate in candidates:
@@ -515,19 +517,19 @@ def _resolve_mirage_dir():
     return None
 
 
-def mirage_check(skip):
+def lantern_check(skip):
     if skip:
-        print("[mirage] skipped by request")
+        print("[lantern] skipped by request")
         return None
-    mirage = _resolve_mirage_dir()
-    if mirage is None:
-        print("[mirage] skipped (set MIRAGE_DIR or clone MIRAGE alongside citadel)")
+    lantern = _resolve_lantern_dir()
+    if lantern is None:
+        print("[lantern] skipped (set LANTERN_DIR or clone Lantern alongside keystone)")
         return None
-    print("[mirage] running Sentinel Go unit tests…")
+    print("[lantern] running Sentinel Go unit tests…")
     proc = subprocess.run(["go", "test", "./internal/sentinel/"],
-                          cwd=mirage, capture_output=True, text=True, timeout=300)
+                          cwd=lantern, capture_output=True, text=True, timeout=300)
     ok = proc.returncode == 0
-    print("[mirage]", "PASS" if ok else f"FAIL\n{proc.stdout}\n{proc.stderr}")
+    print("[lantern]", "PASS" if ok else f"FAIL\n{proc.stdout}\n{proc.stderr}")
     return ok
 
 
@@ -536,7 +538,7 @@ def main():
     parser.add_argument("--scenario",
                         choices=("all", "early", "late", "combined", "worm", "restore"),
                         default="all")
-    parser.add_argument("--skip-mirage", action="store_true")
+    parser.add_argument("--skip-lantern", "--skip-mirage", action="store_true")
     parser.add_argument("--logs-dir", action="append", default=[],
                         help="Operator-supplied host, identity, or network logs to ingest")
     args = parser.parse_args()
@@ -546,9 +548,9 @@ def main():
     names = ("early", "late", "combined", "worm", "restore") if args.scenario == "all" else (args.scenario,)
     for n in names:
         results[n] = run_scenario(n, extra_logs=extra_logs)
-    results["mirage"] = mirage_check(args.skip_mirage)
+    results["lantern"] = lantern_check(args.skip_lantern)
 
-    print("\n== CITADEL locksmith summary ==")
+    print("\n== Keystone locksmith summary ==")
     labels = {True: "PASS", False: "FAIL", None: "SKIP"}
     for name, result in results.items():
         print(f"  {name}: {labels[result]}")

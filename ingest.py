@@ -76,7 +76,7 @@ IMPAIR_TARGETS = (
     "sophos", "mcafee", "symantec", "sense", "mbam",
 )
 BACKUP_SERVICES = ("vss", "backup", "srservice", "wer")
-LOCK_SUFFIXES = (".citadel-locked", ".locked", ".encrypted", ".enc", ".crypt")
+LOCK_SUFFIXES = (".keystone-locked", ".citadel-locked", ".locked", ".encrypted", ".enc", ".crypt")
 CANARY_NAMES = (
     "bastion-canary-do-not-encrypt.txt",
     "citadel-canary-do-not-encrypt.txt",

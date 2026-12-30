@@ -68,7 +68,7 @@ def smoke(pack: Path) -> None:
     vault = pack / exe_name("keystone-vault")
     locksmith = pack / exe_name("keystone-locksmith")
     run([str(vault), "--self-test"], cwd=pack)
-    run([str(locksmith), "--scenario", "early", "--skip-mirage"], cwd=pack)
+    run([str(locksmith), "--scenario", "early", "--skip-lantern"], cwd=pack)
 
 
 def archive(pack: Path, slug: str) -> Path:
@@ -108,15 +108,16 @@ def main() -> int:
         shutil.copy2(built, pack / exe_name(name))
         if platform.system() != "Windows":
             os.chmod(pack / exe_name(name), 0o755)
-    shutil.copytree(ROOT / "bastion", pack / "bastion")
+    shutil.copytree(ROOT / "bastion", pack / "rampart")
     for filename in ("LICENSE", "NOTICE", "README.md", "SECURITY.md"):
         src = ROOT / filename
         if src.exists():
             shutil.copy2(src, pack / filename)
     (pack / "DOWNLOAD.txt").write_text(
         "Keystone downloadable tools\n"
-        "Run keystone-vault --self-test and keystone-locksmith --scenario early --skip-mirage.\n"
-        "Cloud backup and restore still need the CITADEL_* environment variables from the README.\n",
+        "Run keystone-vault --self-test and keystone-locksmith --scenario early --skip-lantern.\n"
+        "Cloud backup and restore use KEYSTONE_* environment variables. Previous CITADEL_* names still work.\n"
+        "The bundled Rampart detection pack is in rampart/.\n",
         encoding="utf-8",
     )
     smoke(pack)
